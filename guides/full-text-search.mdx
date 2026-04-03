@@ -1,0 +1,240 @@
+---
+title: "Full-text search"
+description: "BM25-based full-text indexing and search"
+---
+
+Databend provides built-in full-text search using BM25 (Best Match 25) ranking. You index one or more text columns with an `INVERTED INDEX`, search them with the `match()` function, and retrieve relevance scores with `score()` — all inside regular SQL queries.
+
+## Creating an inverted index
+
+Create an inverted index on the columns you want to search. The index can be created inline with `CREATE TABLE` or added afterward with `CREATE INVERTED INDEX`.
+
+```sql
+CREATE TABLE articles (
+    id         INT,
+    title      STRING,
+    body       STRING,
+    category   STRING,
+    published  DATE
+);
+
+-- Create the inverted index after table creation
+CREATE INVERTED INDEX idx_articles ON articles(title, body);
+```
+
+You can also create the index inline during table creation:
+
+```sql
+CREATE TABLE articles (
+    id       INT,
+    title    STRING,
+    body     STRING,
+    INVERTED INDEX idx_articles (title, body)
+);
+```
+
+<Tip>
+  Index creation is non-blocking. You can continue inserting and querying data while the index builds.
+</Tip>
+
+## Searching with match()
+
+Use `match(column, 'query')` in a `WHERE` clause to filter rows that contain the search terms. Databend uses the BM25 algorithm to rank results by relevance.
+
+```sql
+-- Search the body column
+SELECT id, title, body
+FROM articles
+WHERE match(body, 'machine learning');
+```
+
+### Multi-column search
+
+Pass multiple columns as the first argument (comma-separated string) to search across all of them:
+
+```sql
+SELECT id, title, body
+FROM articles
+WHERE match('title, body', 'vector database');
+```
+
+### Fuzzy search
+
+Use the `fuzziness` option to match terms with spelling variations:
+
+```sql
+-- fuzziness=1 allows 1 character edit distance
+SELECT id, title
+FROM articles
+WHERE match(body, 'databend', 'fuzziness=1');
+```
+
+### Boolean operator
+
+Use `operator=AND` to require all search terms to appear:
+
+```sql
+SELECT id, title
+FROM articles
+WHERE match(body, 'cloud warehouse', 'operator=AND');
+```
+
+## BM25 relevance scores
+
+`score()` returns the BM25 relevance score for each matched row. Higher scores indicate a closer match to the query.
+
+```sql
+SELECT
+    id,
+    title,
+    score() AS relevance
+FROM articles
+WHERE match(body, 'machine learning')
+ORDER BY relevance DESC
+LIMIT 20;
+```
+
+## Combining full-text search with SQL filters
+
+Full-text search works alongside any SQL `WHERE` predicate. The query planner pushes the SQL filter and the inverted index scan together for efficient execution.
+
+```sql
+-- Search only in a specific category, published after a date
+SELECT
+    id,
+    title,
+    published,
+    score() AS relevance
+FROM articles
+WHERE match('title, body', 'neural network')
+  AND category  = 'research'
+  AND published >= '2023-01-01'
+ORDER BY relevance DESC
+LIMIT 10;
+```
+
+### Full-text + aggregation
+
+```sql
+-- Count search results by category
+SELECT
+    category,
+    COUNT(*) AS result_count,
+    AVG(score()) AS avg_relevance
+FROM articles
+WHERE match('title, body', 'transformer architecture')
+GROUP BY category
+ORDER BY result_count DESC;
+```
+
+## Multi-column index examples
+
+<CodeGroup>
+
+```sql News articles
+CREATE TABLE news (
+    id         INT,
+    headline   STRING,
+    summary    STRING,
+    body       STRING,
+    author     STRING,
+    published  TIMESTAMP
+);
+
+CREATE INVERTED INDEX idx_news ON news(headline, summary, body);
+
+SELECT id, headline, score() AS score
+FROM news
+WHERE match('headline, summary, body', 'climate change policy')
+ORDER BY score DESC
+LIMIT 10;
+```
+
+```sql Product catalog
+CREATE TABLE products (
+    id          INT,
+    name        STRING,
+    description STRING,
+    tags        STRING,
+    price       FLOAT
+);
+
+CREATE INVERTED INDEX idx_products ON products(name, description, tags);
+
+SELECT id, name, price, score() AS relevance
+FROM products
+WHERE match('name, description, tags', 'wireless noise cancelling')
+  AND price BETWEEN 50 AND 300
+ORDER BY relevance DESC;
+```
+
+```sql Support tickets
+CREATE TABLE tickets (
+    id         INT,
+    subject    STRING,
+    body       STRING,
+    status     STRING,
+    priority   STRING
+);
+
+CREATE INVERTED INDEX idx_tickets ON tickets(subject, body);
+
+SELECT id, subject, status, score() AS relevance
+FROM tickets
+WHERE match('subject, body', 'payment failed checkout')
+  AND status = 'open'
+ORDER BY relevance DESC, priority ASC;
+```
+
+</CodeGroup>
+
+## Hybrid search
+
+Combine BM25 full-text search with vector similarity search in a single query. This is useful for RAG pipelines where keyword recall and semantic similarity are both important.
+
+```sql
+-- Hybrid: full-text pre-filter + vector re-ranking
+SELECT
+    id,
+    title,
+    score()                                                      AS bm25_score,
+    cosine_distance(embedding, [0.1, 0.2, ...]::vector(1536))   AS vec_distance
+FROM articles
+WHERE match('title, body', 'transformer language model')
+ORDER BY vec_distance ASC
+LIMIT 10;
+```
+
+<Note>
+  The `match()` filter narrows the candidate set before the vector distance is evaluated. This improves performance compared to scanning all embeddings.
+</Note>
+
+## Managing indexes
+
+```sql
+-- List indexes on a table
+SHOW INDEXES FROM articles;
+
+-- Drop an index
+DROP INVERTED INDEX idx_articles ON articles;
+
+-- Rebuild an index
+REFRESH INVERTED INDEX idx_articles ON articles;
+```
+
+## Next steps
+
+<Columns cols={2}>
+  <Card title="Vector search" icon="magnifying-glass" href="/guides/vector-search">
+    Combine semantic vector search with BM25 for hybrid retrieval pipelines.
+  </Card>
+  <Card title="SQL analytics" icon="chart-bar" href="/guides/sql-analytics">
+    Aggregate, filter, and join search results with full SQL.
+  </Card>
+  <Card title="Semi-structured data" icon="brackets-curly" href="/guides/semi-structured">
+    Index and search fields inside JSON stored in VARIANT columns.
+  </Card>
+  <Card title="Window functions" icon="chart-line" href="/guides/window-functions">
+    Rank and score results with analytical window functions.
+  </Card>
+</Columns>

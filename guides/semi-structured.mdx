@@ -1,0 +1,302 @@
+---
+title: "Semi-structured data"
+description: "Working with JSON, arrays, maps, and nested data"
+---
+
+Databend handles semi-structured data natively through the `VARIANT` type for JSON documents, first-class `ARRAY` and `MAP` types for collections, and the `LATERAL FLATTEN` operator for unnesting nested structures — all queryable alongside regular SQL.
+
+## The VARIANT type
+
+`VARIANT` stores any JSON value: objects, arrays, strings, numbers, booleans, or null. Databend infers the underlying type at query time and lets you traverse nested structures with path syntax.
+
+```sql
+CREATE TABLE events (
+    id         INT,
+    user_id    INT,
+    occurred   TIMESTAMP DEFAULT CURRENT_TIMESTAMP(),
+    payload    VARIANT   -- stores arbitrary JSON
+);
+```
+
+### Inserting JSON
+
+```sql
+INSERT INTO events (id, user_id, payload) VALUES (
+    1,
+    42,
+    '{"action": "purchase", "item": {"sku": "B001", "name": "Headphones"}, "amount": 149.99, "tags": ["electronics", "audio"]}'
+);
+```
+
+### Parsing JSON strings
+
+Use `parse_json()` to convert a string to `VARIANT` at query time:
+
+```sql
+SELECT parse_json('{"key": "value", "count": 42}') AS doc;
+```
+
+## Accessing JSON fields
+
+Databend supports three equivalent path syntaxes for traversing `VARIANT` values.
+
+| Syntax | Example | Notes |
+| ------ | ------- | ----- |
+| Colon notation | `payload:action` | Concise; recommended for simple field access. |
+| Bracket notation | `payload['action']` | Useful when field names contain special characters. |
+| Array index | `payload['tags'][0]` | Accesses an element by position in a JSON array. |
+
+```sql
+-- All three return the same result
+SELECT
+    payload:action                          AS action_colon,
+    payload['action']                       AS action_bracket,
+    payload:item:sku                        AS item_sku,
+    payload['item']['name']                 AS item_name,
+    payload:tags[0]                         AS first_tag,
+    payload:amount::FLOAT                   AS amount
+FROM events
+WHERE user_id = 42;
+```
+
+<Tip>
+  Path expressions return `VARIANT`. Cast to a concrete type (e.g., `::STRING`, `::INT`, `::FLOAT`) when you need to use the value in expressions, comparisons, or aggregations.
+</Tip>
+
+## Filtering on JSON fields
+
+```sql
+-- Filter by a nested field value
+SELECT id, user_id, payload:item:sku::STRING AS sku
+FROM events
+WHERE payload:action::STRING = 'purchase'
+  AND payload:amount::FLOAT  > 100;
+
+-- Check whether a key exists
+SELECT id, payload
+FROM events
+WHERE payload:metadata IS NOT NULL;
+
+-- Filter on an array element
+SELECT id, payload
+FROM events
+WHERE payload:tags[0]::STRING = 'electronics';
+```
+
+## Extracting and transforming JSON
+
+```sql
+-- Reshape a JSON payload into typed columns
+SELECT
+    id,
+    user_id,
+    occurred,
+    payload:action::STRING        AS action,
+    payload:item:sku::STRING      AS sku,
+    payload:item:name::STRING     AS product_name,
+    payload:amount::FLOAT         AS amount,
+    ARRAY_LENGTH(payload:tags)    AS num_tags
+FROM events
+WHERE payload:action::STRING = 'purchase';
+```
+
+## Array functions
+
+Databend provides a rich set of functions for working with arrays stored in `VARIANT` or in typed `ARRAY` columns.
+
+| Function | Description |
+| -------- | ----------- |
+| `array_length(arr)` | Number of elements in the array. |
+| `array_contains(arr, val)` | Returns `TRUE` if the array contains `val`. |
+| `array_get(arr, i)` | Returns the element at position `i` (0-indexed). |
+| `array_slice(arr, start, end)` | Returns a sub-array. |
+| `array_distinct(arr)` | Returns the array with duplicate values removed. |
+| `array_sort(arr)` | Sorts array elements in ascending order. |
+| `unnest(arr)` | Expands array elements into separate rows (table function). |
+
+```sql
+-- Check if a tag exists in a JSON array
+SELECT id, payload:item:name::STRING AS product
+FROM events
+WHERE array_contains(payload:tags, 'audio'::VARIANT);
+
+-- Count elements in a nested array
+SELECT id, array_length(payload:tags) AS tag_count
+FROM events;
+
+-- Slice the first two tags
+SELECT id, array_slice(payload:tags, 0, 2) AS top_tags
+FROM events;
+```
+
+## Unnesting arrays with unnest()
+
+`unnest()` expands a JSON array into individual rows. Use it as a table function in the `FROM` clause.
+
+```sql
+-- Expand each tag in payload:tags into its own row
+SELECT
+    e.id,
+    e.user_id,
+    t.tag::STRING AS tag
+FROM events e,
+     LATERAL unnest(e.payload:tags) AS t(tag)
+WHERE e.payload:action::STRING = 'purchase'
+ORDER BY e.id, tag;
+```
+
+## LATERAL FLATTEN for nested arrays
+
+`LATERAL FLATTEN` unnests deeply nested arrays and objects, producing one output row per element. It is especially useful for arrays of objects.
+
+```sql
+CREATE TABLE orders (
+    order_id  INT,
+    customer  STRING,
+    line_items VARIANT  -- array of {sku, qty, price} objects
+);
+
+INSERT INTO orders VALUES (
+    101,
+    'Alice',
+    '[{"sku": "B001", "qty": 2, "price": 49.99}, {"sku": "C003", "qty": 1, "price": 19.99}]'
+);
+```
+
+```sql
+-- Flatten line_items into one row per item
+SELECT
+    o.order_id,
+    o.customer,
+    item.value:sku::STRING   AS sku,
+    item.value:qty::INT      AS qty,
+    item.value:price::FLOAT  AS unit_price,
+    item.value:qty::INT * item.value:price::FLOAT AS line_total
+FROM orders o,
+     LATERAL FLATTEN(input => o.line_items) AS item
+ORDER BY o.order_id, sku;
+```
+
+### Flatten a nested object's keys
+
+```sql
+-- Expand all keys in a JSON object as rows
+SELECT
+    key,
+    value::STRING AS val
+FROM (SELECT parse_json('{"host": "db-1", "region": "us-east-1", "tier": "pro"}') AS doc),
+     LATERAL FLATTEN(input => doc);
+```
+
+## The MAP type
+
+Use `MAP(key_type, value_type)` when you know the structure of your key-value data at schema design time. Unlike `VARIANT`, a `MAP` column is strongly typed.
+
+```sql
+CREATE TABLE user_properties (
+    user_id    INT,
+    properties MAP(STRING, STRING)
+);
+
+INSERT INTO user_properties VALUES
+    (1, {'plan': 'pro', 'region': 'us-east', 'language': 'en'}),
+    (2, {'plan': 'free', 'region': 'eu-west', 'language': 'de'});
+
+-- Access a map value by key
+SELECT user_id, properties['plan'] AS plan
+FROM user_properties;
+
+-- Filter on a map value
+SELECT user_id, properties
+FROM user_properties
+WHERE properties['plan'] = 'pro';
+```
+
+## CAST from VARIANT
+
+When you need typed values for arithmetic, comparisons, or joins, cast the `VARIANT` field to a concrete SQL type.
+
+```sql
+SELECT
+    id,
+    payload:amount::FLOAT                             AS amount_float,
+    payload:amount::DECIMAL(10, 2)                   AS amount_decimal,
+    payload:created_at::TIMESTAMP                    AS created_at,
+    CAST(payload:user_id AS INT)                     AS user_id_int,
+    TRY_CAST(payload:score AS FLOAT)                 AS score   -- NULL on failure
+FROM raw_events;
+```
+
+<Note>
+  `TRY_CAST` returns `NULL` instead of raising an error when the conversion fails. Use it when the JSON field may be missing or have an unexpected type.
+</Note>
+
+## Building a VARIANT column from structured data
+
+```sql
+-- Assemble a JSON object from column values
+SELECT
+    id,
+    TO_VARIANT(OBJECT_CONSTRUCT(
+        'name',   name,
+        'email',  email,
+        'plan',   plan,
+        'active', is_active
+    )) AS user_json
+FROM users;
+```
+
+## Practical example: event analytics on JSON logs
+
+```sql
+CREATE TABLE app_logs (
+    ts      TIMESTAMP,
+    log     VARIANT
+);
+
+-- Aggregate event counts by action and day
+SELECT
+    DATE_TRUNC('day', ts) AS day,
+    log:action::STRING    AS action,
+    COUNT(*)              AS event_count,
+    COUNT(DISTINCT log:user_id::INT) AS unique_users
+FROM app_logs
+WHERE ts >= '2024-01-01'
+  AND log:action IS NOT NULL
+GROUP BY 1, 2
+ORDER BY day, event_count DESC;
+```
+
+```sql
+-- Find users who triggered a specific sequence of events
+WITH purchase_users AS (
+    SELECT DISTINCT log:user_id::INT AS user_id
+    FROM app_logs
+    WHERE log:action::STRING = 'purchase'
+),
+signup_users AS (
+    SELECT DISTINCT log:user_id::INT AS user_id
+    FROM app_logs
+    WHERE log:action::STRING = 'signup'
+)
+SELECT s.user_id
+FROM signup_users s
+JOIN purchase_users p ON s.user_id = p.user_id;
+```
+
+## Next steps
+
+<Columns cols={2}>
+  <Card title="SQL analytics" icon="chart-bar" href="/guides/sql-analytics">
+    Use CTEs, JOINs, and aggregations with your VARIANT columns.
+  </Card>
+  <Card title="Full-text search" icon="text-size" href="/guides/full-text-search">
+    Create inverted indexes to search text fields inside JSON documents.
+  </Card>
+  <Card title="Vector search" icon="magnifying-glass" href="/guides/vector-search">
+    Store embedding vectors alongside JSON metadata in the same table.
+  </Card>
+  <Card title="Window functions" icon="chart-line" href="/guides/window-functions">
+    Apply window functions over unnested JSON arrays and structured results.
+  </Card>
+</Columns>

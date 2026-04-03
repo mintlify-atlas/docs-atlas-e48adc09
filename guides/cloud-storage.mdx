@@ -1,0 +1,383 @@
+---
+title: "Cloud storage"
+description: "Connect Databend to S3, Azure Blob, Google Cloud Storage, and more"
+---
+
+Databend connects to cloud object storage through named connections. A connection stores credentials and endpoint configuration under a single name that you reference in stages, `COPY INTO` statements, and direct file queries. Credentials are stored once and never repeated in SQL.
+
+## How connections work
+
+```
+Connection (credentials + endpoint)
+    └── Stage (URL + connection reference)
+            └── COPY INTO / SELECT / LIST
+```
+
+You can also reference a connection directly in a file query without creating a stage:
+
+```sql
+SELECT * FROM 's3://my-bucket/data/'
+  (file_format => 'parquet', connection_name => 'my_s3');
+```
+
+## Amazon S3
+
+<Tabs>
+  <Tab title="SQL">
+    ```sql
+    -- Standard S3 connection with access key
+    CREATE OR REPLACE CONNECTION my_s3
+      STORAGE_TYPE      = 'S3'
+      access_key_id     = 'YOUR_ACCESS_KEY_ID'
+      secret_access_key = 'YOUR_SECRET_ACCESS_KEY';
+
+    -- S3 with explicit region
+    CREATE OR REPLACE CONNECTION my_s3_us_east
+      STORAGE_TYPE      = 'S3'
+      access_key_id     = 'YOUR_ACCESS_KEY_ID'
+      secret_access_key = 'YOUR_SECRET_ACCESS_KEY'
+      region            = 'us-east-1';
+
+    -- S3-compatible endpoint (MinIO, Cloudflare R2, etc.)
+    CREATE OR REPLACE CONNECTION minio
+      STORAGE_TYPE      = 'S3'
+      access_key_id     = 'YOUR_ACCESS_KEY_ID'
+      secret_access_key = 'YOUR_SECRET_ACCESS_KEY'
+      endpoint_url      = 'http://localhost:9000';
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    import databend
+    import os
+
+    ctx = databend.SessionContext()
+
+    # Standard S3 connection
+    ctx.create_s3_connection(
+        name="my_s3",
+        access_key_id=os.getenv("AWS_ACCESS_KEY_ID"),
+        secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"),
+    )
+
+    # S3 with explicit region
+    ctx.create_s3_connection(
+        name="my_s3_us_east",
+        access_key_id=os.getenv("AWS_ACCESS_KEY_ID"),
+        secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"),
+        region="us-east-1",
+    )
+
+    # S3-compatible endpoint (MinIO, Cloudflare R2, etc.)
+    ctx.create_s3_connection(
+        name="minio",
+        access_key_id="YOUR_ACCESS_KEY_ID",
+        secret_access_key="YOUR_SECRET_ACCESS_KEY",
+        endpoint_url="http://localhost:9000",
+    )
+    ```
+  </Tab>
+</Tabs>
+
+### S3 connection parameters
+
+| Parameter           | Required | Description                                                           |
+| ------------------- | -------- | --------------------------------------------------------------------- |
+| `access_key_id`     | Yes      | AWS access key ID                                                     |
+| `secret_access_key` | Yes      | AWS secret access key                                                 |
+| `region`            | No       | AWS region (e.g., `us-east-1`). Inferred from bucket if omitted.     |
+| `endpoint_url`      | No       | Custom endpoint for S3-compatible storage (MinIO, R2, Wasabi, etc.)  |
+
+<Tip>
+  For MinIO and other S3-compatible services, always set `endpoint_url`. Without it, Databend will attempt to resolve the bucket against AWS endpoints.
+</Tip>
+
+## Azure Blob Storage
+
+<Tabs>
+  <Tab title="SQL">
+    ```sql
+    CREATE OR REPLACE CONNECTION my_azure
+      STORAGE_TYPE = 'AZBLOB'
+      endpoint_url = 'https://myaccount.blob.core.windows.net'
+      account_name = 'myaccount'
+      account_key  = 'YOUR_ACCOUNT_KEY';
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    import databend
+
+    ctx = databend.SessionContext()
+
+    ctx.create_azblob_connection(
+        name="my_azure",
+        endpoint_url="https://myaccount.blob.core.windows.net",
+        account_name="myaccount",
+        account_key="YOUR_ACCOUNT_KEY",
+    )
+    ```
+  </Tab>
+</Tabs>
+
+### Azure Blob connection parameters
+
+| Parameter      | Required | Description                                                      |
+| -------------- | -------- | ---------------------------------------------------------------- |
+| `endpoint_url` | Yes      | Azure Blob endpoint, e.g., `https://account.blob.core.windows.net` |
+| `account_name` | Yes      | Azure storage account name                                       |
+| `account_key`  | Yes      | Azure storage account key                                        |
+
+## Google Cloud Storage
+
+<Tabs>
+  <Tab title="SQL">
+    ```sql
+    CREATE OR REPLACE CONNECTION my_gcs
+      STORAGE_TYPE = 'GCS'
+      endpoint_url = 'https://storage.googleapis.com'
+      credential   = 'BASE64_ENCODED_SERVICE_ACCOUNT_JSON';
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    import databend
+    import base64
+    import json
+
+    ctx = databend.SessionContext()
+
+    # Read and encode service account credentials
+    with open("service-account.json") as f:
+        credential = base64.b64encode(f.read().encode()).decode()
+
+    ctx.create_gcs_connection(
+        name="my_gcs",
+        endpoint_url="https://storage.googleapis.com",
+        credential=credential,
+    )
+    ```
+  </Tab>
+</Tabs>
+
+### GCS connection parameters
+
+| Parameter      | Required | Description                                                         |
+| -------------- | -------- | ------------------------------------------------------------------- |
+| `endpoint_url` | Yes      | GCS endpoint, typically `https://storage.googleapis.com`            |
+| `credential`   | Yes      | Base64-encoded service account JSON key file                        |
+
+<Note>
+  Generate a service account key in the Google Cloud Console under **IAM & Admin** → **Service accounts**. The account needs the **Storage Object Viewer** role (read) or **Storage Object Admin** role (read/write).
+</Note>
+
+## Alibaba Cloud OSS
+
+<Tabs>
+  <Tab title="SQL">
+    ```sql
+    CREATE OR REPLACE CONNECTION my_oss
+      STORAGE_TYPE      = 'OSS'
+      endpoint_url      = 'https://oss-cn-hangzhou.aliyuncs.com'
+      access_key_id     = 'YOUR_ACCESS_KEY_ID'
+      secret_access_key = 'YOUR_SECRET_ACCESS_KEY';
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    import databend
+
+    ctx = databend.SessionContext()
+
+    ctx.create_oss_connection(
+        name="my_oss",
+        endpoint_url="https://oss-cn-hangzhou.aliyuncs.com",
+        access_key_id="YOUR_ACCESS_KEY_ID",
+        secret_access_key="YOUR_SECRET_ACCESS_KEY",
+    )
+    ```
+  </Tab>
+</Tabs>
+
+### OSS connection parameters
+
+| Parameter           | Required | Description                                                         |
+| ------------------- | -------- | ------------------------------------------------------------------- |
+| `endpoint_url`      | Yes      | OSS region endpoint, e.g., `https://oss-cn-hangzhou.aliyuncs.com`  |
+| `access_key_id`     | Yes      | Alibaba Cloud RAM access key ID                                     |
+| `secret_access_key` | Yes      | Alibaba Cloud RAM access key secret                                 |
+
+## Tencent Cloud COS
+
+<Tabs>
+  <Tab title="SQL">
+    ```sql
+    CREATE OR REPLACE CONNECTION my_cos
+      STORAGE_TYPE      = 'COS'
+      endpoint_url      = 'https://cos.ap-guangzhou.myqcloud.com'
+      access_key_id     = 'YOUR_SECRET_ID'
+      secret_access_key = 'YOUR_SECRET_KEY';
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    import databend
+
+    ctx = databend.SessionContext()
+
+    ctx.create_cos_connection(
+        name="my_cos",
+        endpoint_url="https://cos.ap-guangzhou.myqcloud.com",
+        access_key_id="YOUR_SECRET_ID",
+        secret_access_key="YOUR_SECRET_KEY",
+    )
+    ```
+  </Tab>
+</Tabs>
+
+### COS connection parameters
+
+| Parameter           | Required | Description                                                           |
+| ------------------- | -------- | --------------------------------------------------------------------- |
+| `endpoint_url`      | Yes      | COS region endpoint, e.g., `https://cos.ap-guangzhou.myqcloud.com`   |
+| `access_key_id`     | Yes      | Tencent Cloud SecretId                                                |
+| `secret_access_key` | Yes      | Tencent Cloud SecretKey                                               |
+
+## Managing connections
+
+### Listing connections
+
+<Tabs>
+  <Tab title="SQL">
+    ```sql
+    SHOW CONNECTIONS;
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    ctx.list_connections().show()
+    ```
+  </Tab>
+</Tabs>
+
+### Inspecting a connection
+
+<Tabs>
+  <Tab title="SQL">
+    ```sql
+    DESC CONNECTION my_s3;
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    ctx.describe_connection("my_s3").show()
+    ```
+  </Tab>
+</Tabs>
+
+`DESC CONNECTION` returns the connection's storage type, endpoint, and masked credential fields. Secret values are never returned in plaintext.
+
+### Dropping a connection
+
+<Tabs>
+  <Tab title="SQL">
+    ```sql
+    DROP CONNECTION my_s3;
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    ctx.drop_connection("my_s3")
+    ```
+  </Tab>
+</Tabs>
+
+<Warning>
+  Dropping a connection does not drop stages or tables that reference it. Those objects will fail at query time until they are updated to use a different connection.
+</Warning>
+
+## Using connections in stages
+
+Reference a connection by name when creating a stage. This decouples credentials from the stage definition.
+
+```sql
+CREATE OR REPLACE STAGE my_stage
+  URL        = 's3://my-bucket/data/'
+  CONNECTION = (connection_name = 'my_s3');
+```
+
+```python
+ctx.create_stage(
+    name="my_stage",
+    url="s3://my-bucket/data/",
+    connection_name="my_s3",
+)
+```
+
+## Using connections in direct file queries
+
+Pass `connection_name` as an inline option to query a cloud path without a stage:
+
+```sql
+-- Ad-hoc query
+SELECT region, SUM(amount)
+FROM 's3://my-bucket/sales/'
+  (file_format => 'parquet', connection_name => 'my_s3')
+GROUP BY region;
+
+-- Use in a view definition
+CREATE VIEW orders_external AS
+SELECT *
+FROM 's3://my-bucket/orders/'
+  (file_format => 'parquet', connection_name => 'my_s3');
+```
+
+## End-to-end example
+
+The following example creates an S3 connection, builds a stage, exports data to it, and reads it back.
+
+```python
+import databend
+import os
+
+ctx = databend.SessionContext()
+
+# 1. Create a connection
+ctx.create_s3_connection(
+    name="s3_conn",
+    access_key_id=os.getenv("AWS_ACCESS_KEY_ID"),
+    secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"),
+)
+
+# 2. Create a stage backed by the connection
+ctx.create_stage(
+    name="my_stage",
+    url="s3://my-bucket/exports/",
+    connection_name="s3_conn",
+)
+
+# 3. Export query results to the stage
+ctx.sql(
+    "COPY INTO @my_stage FROM (SELECT number FROM numbers(100)) FILE_FORMAT = (TYPE = PARQUET)"
+).collect()
+
+# 4. List exported files
+ctx.list_stages("my_stage").show()
+
+# 5. Query data back from the stage
+ctx.sql("SELECT COUNT(*) FROM @my_stage (file_format => 'parquet')").show()
+```
+
+## Next steps
+
+<Columns cols={2}>
+  <Card title="Stages" icon="box" href="/guides/stages">
+    Create and manage named stage locations that reference connections.
+  </Card>
+  <Card title="Loading data" icon="upload" href="/guides/loading-data">
+    Use COPY INTO and Python registration to load data from cloud storage.
+  </Card>
+  <Card title="External tables" icon="table" href="/guides/external-tables">
+    Query cloud files directly without loading them into Databend.
+  </Card>
+</Columns>

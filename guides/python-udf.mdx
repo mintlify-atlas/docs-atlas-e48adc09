@@ -1,0 +1,258 @@
+---
+title: "Python UDFs"
+description: "Define agent logic and custom functions in Python, orchestrated with SQL"
+---
+
+Databend's Python UDF sandbox lets you write arbitrary Python logic — LLM API calls, data transformations, custom business rules — and invoke it as a first-class SQL function. The database handles scheduling, isolation, and parallelism; you write Python.
+
+## Architecture
+
+The sandbox UDF system uses a three-layer design that separates orchestration from execution:
+
+| Layer | Role |
+| ----- | ---- |
+| **Control plane** | Resource scheduling, permission validation, sandbox lifecycle management |
+| **Execution plane** (Databend SQL) | SQL orchestration — issues function calls to sandbox workers via Arrow Flight |
+| **Compute plane** (sandbox workers) | Isolated processes running your Python handler functions |
+
+This separation means your Python code runs in a sandboxed worker process with no access to the host filesystem or network services outside what you explicitly call. The SQL engine treats the UDF as a remote function: it fans out rows to available workers, collects results, and assembles the final result set.
+
+## Defining a UDF
+
+### Inline UDF
+
+An inline UDF embeds the Python source directly in the `CREATE FUNCTION` statement using a dollar-quoted string (`$$`).
+
+```sql
+CREATE FUNCTION sentiment(text STRING) RETURNS STRING
+LANGUAGE python HANDLER = 'run'
+AS $$
+import urllib.request
+import json
+
+def run(text):
+    payload = json.dumps({"text": text}).encode()
+    req = urllib.request.Request(
+        "https://api.example.com/sentiment",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req) as resp:
+        result = json.loads(resp.read())
+    return result["label"]
+$$;
+```
+
+The `HANDLER` parameter names the Python function that Databend calls for each row. It must be a top-level function defined in the body.
+
+### External UDF
+
+An external UDF points to a running HTTP service that implements the Arrow Flight RPC protocol. Use this when your logic requires dependencies that are impractical to inline, or when you want to manage the execution environment separately.
+
+```sql
+CREATE FUNCTION classify(input STRING) RETURNS STRING
+LANGUAGE python
+HANDLER = 'classify'
+ADDRESS = 'https://my-udf-server.internal:8815';
+```
+
+The service at `ADDRESS` receives batches of rows over Arrow Flight and returns results. Databend handles retry and fan-out automatically.
+
+## Calling a UDF
+
+Once created, a UDF is called like any built-in SQL function:
+
+```sql
+-- Single call
+SELECT sentiment('Databend makes analytics fast and enjoyable');
+
+-- Over a table
+SELECT id, question, sentiment(question) AS label
+FROM feedback;
+```
+
+Databend executes the UDF in parallel across available sandbox workers. You do not need to partition or batch the data manually.
+
+## Common use cases
+
+### LLM inference
+
+Call an LLM API per row and store the result back in the table.
+
+```sql
+CREATE FUNCTION summarize(doc STRING) RETURNS STRING
+LANGUAGE python HANDLER = 'run'
+AS $$
+import urllib.request, json, os
+
+def run(doc):
+    api_key = os.environ.get("OPENAI_API_KEY", "")
+    payload = json.dumps({
+        "model": "gpt-4o-mini",
+        "messages": [
+            {"role": "system", "content": "Summarize in one sentence."},
+            {"role": "user",   "content": doc},
+        ],
+    }).encode()
+    req = urllib.request.Request(
+        "https://api.openai.com/v1/chat/completions",
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+    )
+    with urllib.request.urlopen(req) as resp:
+        data = json.loads(resp.read())
+    return data["choices"][0]["message"]["content"]
+$$;
+
+SELECT id, summarize(body) AS summary FROM articles WHERE summary IS NULL;
+```
+
+### Data transformation and normalization
+
+Apply complex Python logic — regex, third-party parsers, business rules — that would be cumbersome to express in pure SQL.
+
+```sql
+CREATE FUNCTION normalize_phone(raw STRING) RETURNS STRING
+LANGUAGE python HANDLER = 'run'
+AS $$
+import re
+
+def run(raw):
+    digits = re.sub(r'\D', '', raw or '')
+    if len(digits) == 11 and digits.startswith('1'):
+        digits = digits[1:]
+    if len(digits) != 10:
+        return None
+    return f"+1 ({digits[:3]}) {digits[3:6]}-{digits[6:]}"
+$$;
+
+UPDATE contacts SET phone = normalize_phone(phone) WHERE phone IS NOT NULL;
+```
+
+### Custom business logic
+
+Encapsulate scoring, classification, or routing logic that changes independently of the schema.
+
+```sql
+CREATE FUNCTION risk_tier(score FLOAT, region STRING) RETURNS STRING
+LANGUAGE python HANDLER = 'run'
+AS $$
+def run(score, region):
+    high_risk_regions = {"US-NY", "US-CA", "GB"}
+    base = "high" if score > 0.7 else "medium" if score > 0.4 else "low"
+    if region in high_risk_regions and base == "medium":
+        return "high"
+    return base
+$$;
+
+SELECT customer_id, risk_tier(fraud_score, region) AS tier FROM customers;
+```
+
+## Inline vs. external UDFs
+
+<Tabs>
+  <Tab title="Inline UDF">
+    **When to use**: Self-contained logic with no large dependencies. Good for LLM calls, string processing, and lightweight transformations.
+
+    - Source is stored in the catalog alongside the function definition.
+    - No separate service to deploy or maintain.
+    - Standard library and packages available at runtime.
+    - Suitable for most agent and analytics use cases.
+
+    ```sql
+    CREATE FUNCTION my_fn(x STRING) RETURNS STRING
+    LANGUAGE python HANDLER = 'run'
+    AS $$
+    def run(x):
+        return x.strip().lower()
+    $$;
+    ```
+  </Tab>
+  <Tab title="External UDF">
+    **When to use**: Heavy dependencies (ML frameworks, compiled extensions), GPU acceleration, or shared services called by multiple UDFs.
+
+    - You own the runtime environment — any Python package, any hardware.
+    - The service is independently deployable and versioned.
+    - Databend connects over Arrow Flight RPC.
+
+    ```sql
+    CREATE FUNCTION embed(text STRING) RETURNS VECTOR(1536)
+    LANGUAGE python
+    HANDLER = 'embed'
+    ADDRESS = 'https://embedding-service.internal:8815';
+    ```
+  </Tab>
+</Tabs>
+
+## Error handling
+
+If your handler raises an exception, Databend propagates the error to the calling query. The query fails and no partial results are written for that batch.
+
+To handle expected failures gracefully, catch exceptions inside the handler and return a sentinel value:
+
+```sql
+CREATE FUNCTION safe_parse_json(raw STRING) RETURNS VARIANT
+LANGUAGE python HANDLER = 'run'
+AS $$
+import json
+
+def run(raw):
+    try:
+        return json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return None
+$$;
+```
+
+<Warning>
+  Unhandled exceptions abort the entire query, not just the failing row. Always wrap network calls and parsing in `try/except` blocks for production UDFs.
+</Warning>
+
+For debugging, use `EXPLAIN` to confirm the UDF is being invoked and check the Databend query log for worker-side error messages.
+
+## Security model
+
+Sandbox workers run in isolated processes. Key constraints:
+
+- No access to the Databend host filesystem.
+- No access to internal network services unless your handler code explicitly opens a connection.
+- Each sandbox worker handles one function invocation batch at a time.
+- Permissions to `CREATE FUNCTION` and `EXECUTE FUNCTION` are controlled through Databend's role-based access control.
+
+<Note>
+  To grant a role permission to call a specific UDF, use `GRANT EXECUTE ON UDF my_fn TO ROLE analyst;`.
+</Note>
+
+## Managing UDFs
+
+```sql
+-- List all UDFs in the current database
+SHOW FUNCTIONS;
+
+-- Inspect a specific UDF
+DESCRIBE FUNCTION summarize;
+
+-- Remove a UDF
+DROP FUNCTION IF EXISTS summarize;
+```
+
+## Next steps
+
+<Columns cols={2}>
+  <Card title="Agent orchestration" icon="robot" href="/guides/agent-orchestration">
+    Use SQL to fan out UDF calls across task queues and manage agent state in tables.
+  </Card>
+  <Card title="Data branching" icon="git-branch" href="/guides/data-branching">
+    Run agents on a snapshot clone so production data is never at risk.
+  </Card>
+  <Card title="Vector search" icon="magnifying-glass" href="/guides/vector-search">
+    Combine Python UDFs with vector similarity search for RAG pipelines.
+  </Card>
+  <Card title="SQL analytics" icon="chart-bar" href="/guides/sql-analytics">
+    Orchestrate UDFs alongside standard analytical queries.
+  </Card>
+</Columns>

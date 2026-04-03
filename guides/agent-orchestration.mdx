@@ -1,0 +1,236 @@
+---
+title: "Agent orchestration"
+description: "Build and run AI agents using SQL for orchestration and Python for logic"
+---
+
+Databend treats SQL as the orchestration layer for agent workloads. Python UDFs supply the per-row logic — LLM calls, tool use, reasoning — while SQL handles scheduling, parallelism, state storage, and control flow across millions of rows.
+
+## SQL as the orchestration layer
+
+A `SELECT` statement that calls a UDF is a parallel agent invocation. Databend fans out the UDF call to sandbox workers automatically, one invocation per row, across as many workers as are available.
+
+```sql
+-- Each row in `tasks` becomes one agent invocation.
+-- Databend parallelizes across sandbox workers automatically.
+SELECT id, my_agent(question) AS answer
+FROM tasks
+WHERE status = 'pending';
+```
+
+This model scales without application-level threading or queue management. You express "run this agent on every pending task" as a single SQL statement, and the engine handles the rest.
+
+## Task queue pattern
+
+A simple table is all you need to build a reliable agent task queue. Tasks move from `pending` to `done` in a single atomic `UPDATE`.
+
+<Steps>
+  <Step title="Create the task table">
+    ```sql
+    CREATE TABLE tasks (
+        id       INT,
+        question STRING,
+        status   STRING DEFAULT 'pending',
+        result   STRING
+    );
+
+    INSERT INTO tasks (id, question) VALUES
+        (1, 'Summarize the Q3 earnings report'),
+        (2, 'Classify this support ticket as bug, feature, or question'),
+        (3, 'Extract action items from this meeting transcript');
+    ```
+  </Step>
+  <Step title="Define the agent function">
+    ```sql
+    CREATE FUNCTION summarize(text STRING) RETURNS STRING
+    LANGUAGE python HANDLER = 'run'
+    AS $$
+    import urllib.request, json, os
+
+    def run(text):
+        api_key = os.environ.get("OPENAI_API_KEY", "")
+        payload = json.dumps({
+            "model": "gpt-4o-mini",
+            "messages": [
+                {"role": "system", "content": "Complete the following task concisely."},
+                {"role": "user",   "content": text},
+            ],
+        }).encode()
+        req = urllib.request.Request(
+            "https://api.openai.com/v1/chat/completions",
+            data=payload,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+        )
+        with urllib.request.urlopen(req) as resp:
+            data = json.loads(resp.read())
+        return data["choices"][0]["message"]["content"]
+    $$;
+    ```
+  </Step>
+  <Step title="Run the agent over all pending tasks">
+    ```sql
+    UPDATE tasks
+    SET result = summarize(question),
+        status = 'done'
+    WHERE status = 'pending';
+    ```
+
+    Databend executes the `UPDATE` atomically. If it fails mid-way, no partial results are committed — all rows remain `pending` and you can retry safely.
+  </Step>
+  <Step title="Inspect results">
+    ```sql
+    SELECT id, question, result
+    FROM tasks
+    WHERE status = 'done'
+    ORDER BY id;
+    ```
+  </Step>
+</Steps>
+
+## Parallel execution
+
+Databend distributes UDF calls across sandbox worker processes. You do not partition or shard tasks in application code.
+
+```sql
+-- Process 50,000 documents in one statement.
+-- Workers run in parallel; results are collected and inserted atomically.
+INSERT INTO processed_docs (id, summary)
+SELECT id, summarize(body)
+FROM raw_docs
+WHERE processed = FALSE;
+```
+
+<Note>
+  The degree of parallelism depends on how many sandbox workers are configured. On Databend Cloud, worker capacity scales with your warehouse size.
+</Note>
+
+## Stateful agents with tables
+
+Agents that need to accumulate state across invocations — chain-of-thought steps, tool call logs, intermediate reasoning — can write to Databend tables between steps.
+
+```sql
+-- Store each agent step as a row
+CREATE TABLE agent_trace (
+    run_id     STRING,
+    step       INT,
+    input      STRING,
+    output     STRING,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP()
+);
+```
+
+After each processing step, insert the inputs and outputs into `agent_trace`. You can then query the trace to debug agent behaviour, replay failed runs, or feed prior steps back into subsequent calls.
+
+```sql
+-- Inspect the last 10 steps for a specific run
+SELECT step, input, output
+FROM agent_trace
+WHERE run_id = 'run_abc123'
+ORDER BY step DESC
+LIMIT 10;
+```
+
+## Multi-step pipelines
+
+Chain multiple UDF calls to build multi-step agent pipelines. Each step reads from the previous step's output table.
+
+```sql
+-- Step 1: extract entities
+CREATE TABLE entities AS
+SELECT id, extract_entities(body) AS entities_json
+FROM documents;
+
+-- Step 2: classify each document using extracted entities as context
+CREATE TABLE classified AS
+SELECT d.id, classify(d.body, e.entities_json) AS category
+FROM documents d
+JOIN entities e ON d.id = e.id;
+
+-- Step 3: generate a structured report
+INSERT INTO reports (id, category, summary)
+SELECT c.id, c.category, generate_report(d.body, c.category)
+FROM classified c
+JOIN documents d ON c.id = d.id;
+```
+
+Each step is independently retryable. If step 2 fails, steps 1's output remains intact and you rerun from step 2 without reprocessing step 1.
+
+## Routing and conditional dispatch
+
+Use `CASE` expressions to route rows to different agent functions based on content or metadata:
+
+```sql
+SELECT
+    id,
+    CASE category
+        WHEN 'legal'    THEN legal_review(body)
+        WHEN 'finance'  THEN financial_analysis(body)
+        WHEN 'support'  THEN classify_ticket(body)
+        ELSE            general_summary(body)
+    END AS agent_result
+FROM documents;
+```
+
+## Transactions for reliability
+
+Wrap multi-table agent operations in a transaction to guarantee that state updates are atomic. If any step fails, the entire operation rolls back.
+
+```sql
+BEGIN;
+
+-- Mark tasks as in-progress before handing them to the agent
+UPDATE tasks SET status = 'processing' WHERE status = 'pending';
+
+-- Run the agent
+UPDATE tasks
+SET result = summarize(question),
+    status = 'done'
+WHERE status = 'processing';
+
+COMMIT;
+```
+
+```sql
+-- If something goes wrong, roll back to a clean state
+ROLLBACK;
+```
+
+<Tip>
+  For long-running batches, process tasks in chunks using `LIMIT` and `OFFSET` within a transaction. This bounds the work per transaction and keeps individual commits small.
+</Tip>
+
+## Safe experimentation with branching
+
+Before running an agent pipeline that modifies production data, clone the target table and test against the clone. See [data branching](/guides/data-branching) for the full workflow.
+
+```sql
+-- Clone production table before running a destructive agent pipeline
+CREATE TABLE orders_agent_test CLONE orders;
+
+-- Run the agent against the clone
+UPDATE orders_agent_test
+SET enrichment = enrich_order(description)
+WHERE enrichment IS NULL;
+
+-- Inspect results before touching production
+SELECT * FROM orders_agent_test WHERE enrichment IS NOT NULL LIMIT 20;
+```
+
+## Next steps
+
+<Columns cols={2}>
+  <Card title="Python UDFs" icon="python" href="/guides/python-udf">
+    Define the agent logic that SQL orchestrates.
+  </Card>
+  <Card title="Data branching" icon="git-branch" href="/guides/data-branching">
+    Snapshot and clone tables so agents operate safely on production data.
+  </Card>
+  <Card title="SQL analytics" icon="chart-bar" href="/guides/sql-analytics">
+    Combine agent outputs with aggregations, joins, and window functions.
+  </Card>
+  <Card title="Vector search" icon="magnifying-glass" href="/guides/vector-search">
+    Add semantic retrieval to your agent pipeline with in-database vector search.
+  </Card>
+</Columns>

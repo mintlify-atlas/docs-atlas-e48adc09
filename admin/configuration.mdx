@@ -1,0 +1,180 @@
+---
+title: "Configuration"
+description: "Configure Databend query service settings and session parameters"
+---
+
+Databend is configured through a TOML file passed at startup, plus per-session SQL settings.
+
+## Configuration file
+
+Pass a config file to the query service at startup:
+
+```bash
+databend-query -c /etc/databend/query.toml
+```
+
+A minimal configuration file looks like this:
+
+```toml query.toml
+[query]
+tenant_id = "default"
+cluster_id = "default"
+max_active_sessions = 256
+
+http_handler_host = "0.0.0.0"
+http_handler_port = 8000
+
+mysql_handler_host = "0.0.0.0"
+mysql_handler_port = 3307
+
+flight_sql_handler_host = "0.0.0.0"
+flight_sql_handler_port = 8900
+
+flight_api_address = "0.0.0.0:9090"
+admin_api_address = "0.0.0.0:8080"
+metric_api_address = "0.0.0.0:7070"
+
+[log.file]
+level = "INFO"
+dir = "/var/log/databend"
+
+[log.stderr]
+level = "WARN"
+format = "text"
+
+[meta]
+endpoints = ["127.0.0.1:9191"]
+username = "root"
+password = "root"
+client_timeout_in_second = 60
+
+[storage]
+type = "s3"
+
+[storage.s3]
+bucket = "my-databend-bucket"
+region = "us-east-1"
+access_key_id = "your-key"
+secret_access_key = "your-secret"
+```
+
+## Query section
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `tenant_id` | `default` | Tenant identifier for multi-tenant deployments |
+| `cluster_id` | `default` | Cluster identifier |
+| `max_active_sessions` | `256` | Maximum concurrent sessions |
+| `shutdown_wait_timeout_ms` | `5000` | Milliseconds to wait for active queries on shutdown |
+| `http_handler_port` | `8000` | HTTP REST API port |
+| `mysql_handler_port` | `3307` | MySQL-compatible protocol port |
+| `flight_sql_handler_port` | `8900` | Arrow FlightSQL port |
+| `flight_api_address` | `0.0.0.0:9090` | Internal Arrow Flight address for cluster communication |
+| `admin_api_address` | `0.0.0.0:8080` | Admin HTTP API address |
+| `metric_api_address` | `0.0.0.0:7070` | Prometheus metrics endpoint |
+| `clickhouse_http_handler_port` | `8124` | ClickHouse HTTP-compatible port |
+
+## Storage section
+
+<Tabs>
+  <Tab title="S3">
+    ```toml
+    [storage]
+    type = "s3"
+
+    [storage.s3]
+    bucket = "my-bucket"
+    region = "us-east-1"
+    access_key_id = "KEY"
+    secret_access_key = "SECRET"
+    # Optional: custom endpoint for MinIO or other S3-compatible storage
+    endpoint_url = "http://localhost:9000"
+    ```
+  </Tab>
+  <Tab title="Azure Blob">
+    ```toml
+    [storage]
+    type = "azblob"
+
+    [storage.azblob]
+    account_name = "my-account"
+    account_key = "KEY"
+    container = "my-container"
+    endpoint_url = "https://my-account.blob.core.windows.net"
+    ```
+  </Tab>
+  <Tab title="GCS">
+    ```toml
+    [storage]
+    type = "gcs"
+
+    [storage.gcs]
+    bucket = "my-bucket"
+    credential = "base64-encoded-service-account-json"
+    ```
+  </Tab>
+  <Tab title="Local (dev only)">
+    ```toml
+    [storage]
+    type = "fs"
+
+    [storage.fs]
+    data_path = "/var/lib/databend/data"
+    ```
+    <Warning>Local filesystem storage is for development only. Use object storage in production.</Warning>
+  </Tab>
+</Tabs>
+
+## Log section
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `[log.file] level` | `INFO` | Log level: `DEBUG`, `INFO`, `WARN`, `ERROR` |
+| `[log.file] dir` | `/var/log/databend` | Directory for log files |
+| `[log.file] on` | `true` | Enable file logging |
+| `[log.stderr] level` | `WARN` | Log level for stderr output |
+| `[log.stderr] format` | `text` | Format: `text` or `json` |
+
+## Meta section
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `endpoints` | `[]` | List of databend-meta addresses |
+| `username` | `root` | Meta service username |
+| `password` | `root` | Meta service password |
+| `client_timeout_in_second` | `60` | Connection timeout in seconds |
+
+<Note>
+For embedded/development mode (Python binding), the meta service runs in-process. No separate meta service is needed.
+</Note>
+
+## Session settings
+
+Session settings can be changed per-connection with SQL:
+
+```sql
+-- View all settings
+SHOW SETTINGS;
+
+-- Filter settings
+SHOW SETTINGS LIKE 'max%';
+
+-- Change a setting for the current session
+SET max_memory_usage = 10737418240;  -- 10 GB
+SET query_timeout = 300;              -- 5 minutes
+SET timezone = 'America/New_York';
+
+-- Reset to default
+UNSET max_memory_usage;
+```
+
+Common session settings:
+
+| Setting | Description |
+|---------|-------------|
+| `max_memory_usage` | Max memory per query in bytes |
+| `query_timeout` | Query timeout in seconds (0 = no limit) |
+| `timezone` | Session timezone |
+| `max_threads` | Max threads for query execution |
+| `enable_planner_cache` | Cache query plans |
+| `storage_read_buffer_size` | Read buffer size for storage I/O |

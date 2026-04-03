@@ -1,97 +1,86 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "Databend Documentation"
+description: "The open-source, cloud-native data warehouse for analytics, vector search, full-text search, and AI agent workloads — built in Rust on S3."
 ---
 
-## Setting up
+Databend is an enterprise data warehouse rebuilt from scratch in Rust. It unifies SQL analytics, vector search, full-text search, and Python sandbox UDFs in a single engine — running natively on your S3-compatible object storage.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Get Databend running locally in under 5 minutes with the Python binding or Docker.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Deployment" icon="server" href="/deployment">
+    Deploy Databend standalone, on Docker, or connect to Databend Cloud.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Architecture" icon="diagram-project" href="/concepts/architecture">
+    Understand the query engine, storage layer, and metadata service.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="Python SDK" icon="python" href="/python/overview">
+    Use Databend directly from Python with the native `databend` package.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Core capabilities
 
-Everything you need to create world-class documentation.
+<CardGroup cols={2}>
+  <Card title="SQL Analytics" icon="chart-bar" href="/guides/sql-analytics">
+    ANSI SQL with near 100% Snowflake compatibility. JOINs, aggregations, CTEs, window functions, and more.
+  </Card>
+  <Card title="Vector Search" icon="magnifying-glass" href="/guides/vector-search">
+    Store and query vector embeddings for similarity search and RAG applications.
+  </Card>
+  <Card title="Full-Text Search" icon="text-size" href="/guides/full-text-search">
+    BM25-based full-text indexing and search over structured and semi-structured data.
+  </Card>
+  <Card title="AI Agent Features" icon="robot" href="/guides/python-udf">
+    Define agent logic in Python UDFs and orchestrate workflows with SQL.
+  </Card>
+</CardGroup>
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+## Get started in minutes
 
-## Need inspiration?
+<Steps>
+  <Step title="Install the Python binding">
+    ```bash
+    pip install databend
+    ```
+  </Step>
+  <Step title="Run your first query">
+    ```python
+    import databend
+    ctx = databend.SessionContext()
+    ctx.sql("SELECT 'Hello, Databend!'").show()
+    ```
+  </Step>
+  <Step title="Load your data">
+    Register local files or connect to cloud storage to start querying real data.
+    ```python
+    ctx.register_parquet("sales", "/path/to/sales/")
+    ctx.sql("SELECT COUNT(*) FROM sales").show()
+    ```
+  </Step>
+  <Step title="Explore advanced features">
+    Dive into vector search, full-text search, Python UDFs, and data branching.
+  </Step>
+</Steps>
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+## Data loading & storage
+
+<CardGroup cols={2}>
+  <Card title="Loading Data" icon="upload" href="/guides/loading-data">
+    Load data from local files, stages, or directly from S3/GCS/Azure.
+  </Card>
+  <Card title="External Tables" icon="table" href="/guides/external-tables">
+    Query Parquet, CSV, NDJSON, and ORC files in place without importing.
+  </Card>
+  <Card title="Table Formats" icon="layer-group" href="/concepts/table-formats">
+    Read Apache Iceberg, Delta Lake, and Hive tables directly.
+  </Card>
+  <Card title="Data Branching" icon="code-branch" href="/guides/data-branching">
+    Snapshot and branch your data for safe experimentation on production data.
+  </Card>
+</CardGroup>
+
+<Note>
+  Databend is licensed under Apache 2.0 (community) and Elastic 2.0 (enterprise features). See the [enterprise features guide](/admin/enterprise-features) for details on what is included in each tier.
+</Note>

@@ -1,0 +1,160 @@
+---
+title: "Architecture"
+description: "Databend is built on a three-tier, cloud-native architecture that separates compute from storage and exposes multiple query protocols."
+keywords: ["architecture", "meta service", "query service", "object storage", "databend-query"]
+---
+
+Databend separates metadata, computation, and storage into three independent tiers. Each tier can be scaled independently, and the query service exposes multiple protocols so clients can connect using whichever interface suits them best.
+
+## Three-tier overview
+
+<Columns cols={3}>
+  <Card title="Meta service" icon="database">
+    Transactional metadata store. Owns the catalog, schemas, users, roles, and table statistics.
+  </Card>
+  <Card title="Query service" icon="bolt">
+    Distributed SQL engine (`databend-query`). Handles parsing, planning, optimization, and parallel execution.
+  </Card>
+  <Card title="Object storage" icon="cloud">
+    S3, Azure Blob Storage, or GCS. Stores all table data as columnar files. The query service reads and writes directly to object storage.
+  </Card>
+</Columns>
+
+## Meta service
+
+The meta service (`databend-meta`) is a separate, independently deployed process. It is a transactional key-value store built on the Raft consensus protocol that serves as the single source of truth for all catalog and schema state.
+
+**What the meta service stores:**
+
+- Database and table definitions (schemas, column types, options)
+- User accounts and role assignments
+- Access control policies
+- Table statistics used by the query planner
+- Cluster membership information
+
+<Note>
+Since Databend v1.2.874, the core meta-service implementation lives in the separate [`databend-meta`](https://github.com/databendlabs/databend-meta) repository. The `src/meta/` directory in the main repository contains the client libraries, protobuf definitions, and compatibility layers that `databend-query` uses to communicate with it.
+</Note>
+
+The query service connects to the meta service over gRPC (default port `9191`):
+
+```toml
+[meta]
+endpoints = ["0.0.0.0:9191"]
+username  = "root"
+password  = "root"
+client_timeout_in_second = 60
+```
+
+## Query service
+
+The query service (`databend-query`) is the distributed SQL engine. A single node or a cluster of nodes runs `databend-query` processes, and they coordinate query execution using Arrow Flight.
+
+Internally the query service is organized into several crates under `src/query/`:
+
+| Module | Path | Responsibility |
+|---|---|---|
+| SQL parser | `ast/` | Tokenizes and parses SQL text into an AST |
+| Planner & optimizer | `sql/` | Binds the AST to catalog objects, runs cost-based optimization |
+| Expression framework | `expression/` | Type system, scalar expression evaluation |
+| Execution pipeline | `pipeline/` | Physical operators, scheduling, parallel execution |
+| Storage drivers | `storages/` | Fuse engine, Iceberg, Delta Lake, Hive, Parquet, ORC |
+| Catalog | `catalog/` | Abstractions over `Catalog`, `Database`, and `Table` |
+| Functions | `functions/` | Scalar functions, aggregate functions |
+| Users & roles | `users/` | User management and access control |
+
+## Query protocols
+
+`databend-query` exposes several network interfaces so clients can connect using standard tools:
+
+| Protocol | Default port | Description |
+|---|---|---|
+| MySQL-compatible | `3307` | Use any MySQL client or JDBC driver |
+| HTTP REST | `8000` | `/v1/query` — JSON-over-HTTP query API |
+| FlightSQL | `8900` | Arrow FlightSQL for high-throughput analytics clients |
+| Arrow Flight | `9090` | Internal cluster communication and sandbox UDF execution |
+| Admin API | `8080` | Node health checks and configuration inspection |
+| Metrics API | `7070` | Prometheus-compatible metrics endpoint |
+| ClickHouse HTTP | `8124` | ClickHouse-compatible HTTP interface |
+
+The ports are all configurable in `query-config.toml`:
+
+```toml
+[query]
+mysql_handler_host       = "0.0.0.0"
+mysql_handler_port       = 3307
+
+http_handler_host        = "0.0.0.0"
+http_handler_port        = 8000
+
+flight_sql_handler_host  = "0.0.0.0"
+flight_sql_handler_port  = 8900
+
+flight_api_address       = "0.0.0.0:9090"
+admin_api_address        = "0.0.0.0:8080"
+metric_api_address       = "0.0.0.0:7070"
+```
+
+## Object storage
+
+Databend stores all table data in object storage — S3, Azure Blob Storage, or GCS. The query nodes are stateless with respect to table data: they read and write columnar files directly from object storage on every query.
+
+This design means:
+
+- **Compute scales independently from storage.** You can add or remove query nodes without touching your data.
+- **Storage is durable and elastic.** There is no local disk to manage or RAID to configure.
+- **Multiple query clusters can share the same storage.** Isolation is enforced at the catalog level.
+
+## Agent-ready architecture
+
+Databend's Sandbox UDF system adds a three-layer agent execution model on top of the core query architecture:
+
+<Columns cols={3}>
+  <Card title="Control plane" icon="shield">
+    Resource scheduling, permission validation, and sandbox lifecycle management.
+  </Card>
+  <Card title="Execution plane" icon="bolt">
+    `databend-query` orchestrates work with SQL and issues requests to sandbox workers via Arrow Flight (port 9090).
+  </Card>
+  <Card title="Compute plane" icon="cube">
+    Isolated sandbox workers run Python UDF logic, LLM calls, and tool use — completely isolated from the query engine.
+  </Card>
+</Columns>
+
+```sql
+-- Define agent logic in an isolated Python sandbox
+CREATE FUNCTION my_agent(input STRING) RETURNS STRING
+LANGUAGE python HANDLER = 'run'
+AS $$
+def run(input):
+    # LLM calls, tool use, external APIs...
+    return response
+$$;
+
+-- Orchestrate with SQL
+SELECT my_agent(question) FROM tasks;
+```
+
+## Architecture diagram reference
+
+The key relationships between tiers:
+
+```
+┌────────────────────────────────────────────────────┐
+│                  Client applications               │
+│  MySQL (3307) · HTTP (8000) · FlightSQL (8900)     │
+└────────────────────┬───────────────────────────────┘
+                     │
+┌────────────────────▼───────────────────────────────┐
+│               databend-query nodes                 │
+│  Parser → Planner → Optimizer → Pipeline           │
+│  storages/: Fuse · Iceberg · Delta · Hive          │
+│  Admin (8080) · Metrics (7070) · Flight (9090)     │
+└──────┬──────────────────────────────┬──────────────┘
+       │ gRPC (9191)                  │ object storage API
+┌──────▼──────────┐           ┌───────▼──────────────┐
+│  databend-meta  │           │   Object storage      │
+│  Catalog, ACL,  │           │  S3 / Azure / GCS     │
+│  table stats    │           │  Columnar data files  │
+└─────────────────┘           └──────────────────────┘
+```

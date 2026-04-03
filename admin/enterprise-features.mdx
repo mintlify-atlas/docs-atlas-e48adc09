@@ -1,0 +1,154 @@
+---
+title: "Enterprise Features"
+description: "Enterprise edition capabilities including data masking, row access policies, storage encryption, and more"
+---
+
+Databend is dual-licensed: the core engine is Apache 2.0, while enterprise features are licensed under the Elastic License 2.0 (ELv2).
+
+<Note>
+Enterprise features are available in Databend Enterprise Edition and on Databend Cloud. Contact [Databend](https://databend.com) for licensing information.
+</Note>
+
+## Feature overview
+
+<CardGroup cols={2}>
+  <Card title="Data Masking" icon="eye-slash">
+    Apply dynamic masking policies to sensitive columns so different roles see different representations of the same data.
+  </Card>
+  <Card title="Row Access Policies" icon="filter">
+    Row-level security: filter rows returned by queries based on the current user's role or attributes.
+  </Card>
+  <Card title="Storage Encryption" icon="lock">
+    Server-side encryption for data at rest, with customer-managed keys.
+  </Card>
+  <Card title="Streams (CDC)" icon="wave-sine">
+    Change Data Capture streams to track inserts, updates, and deletes on tables.
+  </Card>
+  <Card title="Virtual Columns" icon="table-columns">
+    Automatically extract and materialize nested paths from VARIANT (JSON) columns for faster queries.
+  </Card>
+  <Card title="Hilbert Clustering" icon="chart-scatter">
+    Hilbert curve-based clustering keys for better data locality and compression on multi-dimensional queries.
+  </Card>
+  <Card title="Fail-Safe Recovery" icon="shield-check">
+    Recover data beyond the standard time-travel retention window.
+  </Card>
+  <Card title="Resource Management" icon="gauge">
+    Set resource quotas (memory, CPU, query concurrency) per tenant or user group.
+  </Card>
+</CardGroup>
+
+## Data masking
+
+Data masking lets you define policies that transform column values for users without the right role.
+
+```sql
+-- Create a masking policy for credit card numbers
+CREATE MASKING POLICY mask_credit_card
+AS (val STRING) RETURNS STRING ->
+    CASE
+        WHEN current_role() IN ('analyst') THEN 'XXXX-XXXX-XXXX-' || RIGHT(val, 4)
+        ELSE val
+    END;
+
+-- Apply the policy to a column
+ALTER TABLE payments MODIFY COLUMN credit_card
+    SET MASKING POLICY mask_credit_card;
+
+-- Analysts see: XXXX-XXXX-XXXX-1234
+-- Finance team sees: 4111-1111-1111-1234
+```
+
+## Row access policies
+
+Row access policies filter which rows a user can see at query time.
+
+```sql
+-- Create a policy that restricts rows by region
+CREATE ROW ACCESS POLICY region_policy
+AS (region STRING) RETURNS BOOLEAN ->
+    region = current_user_field('region')
+    OR current_role() = 'account_admin';
+
+-- Apply to a table
+ALTER TABLE sales ADD ROW ACCESS POLICY region_policy ON (region);
+```
+
+## Change data capture (Streams)
+
+Streams track changes (inserts, updates, deletes) on a table for CDC pipelines.
+
+```sql
+-- Create a stream on a table
+CREATE STREAM orders_stream ON TABLE orders;
+
+-- Consume the stream — returns changed rows with metadata
+SELECT * FROM orders_stream;
+
+-- Stream columns:
+-- _stream_action: 'insert' | 'delete'
+-- _stream_record_updated: timestamp of the change
+-- All original table columns
+
+-- After consuming, commit to advance the stream offset
+-- (typically done inside a transaction with your target INSERT)
+BEGIN;
+INSERT INTO orders_archive SELECT * FROM orders_stream WHERE _stream_action = 'insert';
+COMMIT;
+```
+
+## Virtual columns
+
+Virtual columns materialize nested JSON paths as first-class columns for faster queries.
+
+```sql
+-- Create virtual columns from a VARIANT column
+ALTER TABLE events ADD VIRTUAL COLUMN (
+    data:user_id::INT AS user_id,
+    data:event_type::STRING AS event_type,
+    data:properties:page::STRING AS page
+);
+
+-- Now query the virtual columns efficiently
+SELECT user_id, event_type, page FROM events WHERE event_type = 'pageview';
+```
+
+## Storage encryption
+
+Enable server-side encryption for data at rest. Configuration is done in the storage section of your config file:
+
+```toml
+[storage.s3]
+bucket = "my-bucket"
+region = "us-east-1"
+# Enable SSE-S3
+server_side_encryption = "aws:kms"
+server_side_encryption_kms_key_id = "arn:aws:kms:..."
+```
+
+## Resource management
+
+Set limits on resource consumption per tenant:
+
+```sql
+-- Set a query memory limit for a user
+ALTER USER analyst SET MAX_MEMORY_IN_BYTES = 5368709120; -- 5 GB
+
+-- Set concurrent query limit
+ALTER USER analyst SET MAX_ACTIVE_QUERIES = 10;
+```
+
+## Fail-safe recovery
+
+Fail-safe allows recovering dropped tables or data beyond the time-travel window (default 24 hours):
+
+```sql
+-- Recover a dropped table within the fail-safe window
+-- (contact Databend support for fail-safe recovery operations)
+UNDROP TABLE my_table;
+UNDROP DATABASE my_database;
+```
+
+<Tip>
+`UNDROP TABLE` works within the fail-safe window (typically 7 days for enterprise). Regular time travel with `AT` works within the configured retention period.
+</Tip>

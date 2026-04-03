@@ -1,0 +1,198 @@
+---
+title: "Table Formats"
+description: "Databend can query Apache Iceberg, Delta Lake, Hive, Parquet, and ORC tables directly — without importing data into Databend's native Fuse engine."
+keywords: ["iceberg", "delta lake", "hive", "parquet", "orc", "external table", "data lake", "table format"]
+---
+
+Databend can read data lake tables in their native formats without importing the data. This lets you run SQL analytics against existing data lakes using Databend's query engine while keeping your data where it already lives.
+
+<Warning>
+External table format integrations are **read-only**. You can query them with `SELECT` and use them as sources in `INSERT INTO ... SELECT` statements to bring data into Databend, but you cannot write back to them. For read/write workloads, use the native [Fuse engine](/concepts/storage-engine).
+</Warning>
+
+## Supported formats
+
+<Columns cols={2}>
+  <Card title="Apache Iceberg" icon="layer-group" href="#apache-iceberg">
+    Read Iceberg catalogs and tables from S3 or other object storage backends.
+  </Card>
+  <Card title="Delta Lake" icon="triangle-exclamation" href="#delta-lake">
+    Read Delta Lake tables directly from object storage.
+  </Card>
+  <Card title="Apache Hive" icon="server" href="#apache-hive">
+    Query Hive-managed tables through a Hive Metastore connection.
+  </Card>
+  <Card title="Parquet files" icon="file" href="#parquet-and-orc-files">
+    Query individual Parquet files or directories on object storage.
+  </Card>
+</Columns>
+
+The storage driver for each format lives under `src/query/storages/`:
+
+```
+src/query/storages/
+├── iceberg/     # Apache Iceberg catalog and table reader
+├── delta/       # Delta Lake transaction log reader
+├── hive/        # Hive Metastore integration
+├── parquet/     # Parquet file reader
+├── orc/         # ORC file reader
+├── fuse/        # Native Fuse engine (read/write)
+└── ...
+```
+
+## Apache Iceberg
+
+Databend reads Iceberg tables using the catalog abstraction. You register an Iceberg catalog and then query its tables using standard SQL.
+
+Iceberg's table format stores a transaction log of metadata files (manifests and manifest lists) that point to Parquet data files. Databend reads this metadata to discover the current table state and then reads the referenced data files from object storage.
+
+```sql
+-- Create an Iceberg catalog backed by S3
+CREATE CATALOG iceberg_catalog
+TYPE = ICEBERG
+CONNECTION = (
+    TYPE = 'S3'
+    BUCKET = 'my-data-lake'
+    ENDPOINT_URL = 'https://s3.us-east-1.amazonaws.com'
+    ACCESS_KEY_ID = '<key>'
+    SECRET_ACCESS_KEY = '<secret>'
+);
+
+-- Query Iceberg tables directly
+SELECT count(*), sum(amount)
+FROM iceberg_catalog.sales_db.orders
+WHERE region = 'us-east';
+
+-- Use an Iceberg table as a source to load into Fuse
+INSERT INTO orders_local
+SELECT * FROM iceberg_catalog.sales_db.orders
+WHERE created_at >= '2026-01-01';
+```
+
+**What Databend can read from Iceberg:**
+
+- Table schema and partition spec from the latest snapshot
+- Partition pruning based on the Iceberg manifest metadata
+- All data file formats referenced by the catalog (typically Parquet)
+- Historical snapshot data (time travel via `AT` with Iceberg snapshot IDs)
+
+## Delta Lake
+
+Databend reads Delta Lake tables by parsing the Delta transaction log (`_delta_log/`) stored alongside the data files on object storage. The transaction log records every commit as a JSON or Parquet checkpoint file.
+
+```sql
+-- Read a Delta Lake table by pointing at its S3 location
+SELECT *
+FROM DELTA_SCAN('s3://my-data-lake/delta/events/')
+LIMIT 100;
+
+-- Or register it as a stage-based external table
+CREATE TABLE delta_events (
+    event_id  BIGINT,
+    action    STRING,
+    ts        TIMESTAMP
+) ENGINE = DELTA
+LOCATION = 's3://my-data-lake/delta/events/';
+
+SELECT count(*) FROM delta_events WHERE action = 'purchase';
+```
+
+**What Databend reads from Delta Lake:**
+
+- Active files from the latest checkpoint in `_delta_log/`
+- Column and partition metadata for pruning
+- Data files in Parquet format
+
+## Apache Hive
+
+Databend connects to a Hive Metastore to discover table schemas, partition layouts, and data file locations. It then reads the underlying files (Parquet, ORC) directly from HDFS or S3.
+
+```sql
+-- Create a Hive catalog
+CREATE CATALOG hive_catalog
+TYPE = HIVE
+CONNECTION = (
+    ADDRESS = 'thrift://hive-metastore:9083'
+    HDFS_URI = 'hdfs://namenode:8020'
+);
+
+-- Query partitioned Hive tables
+SELECT region, sum(sales)
+FROM hive_catalog.warehouse.daily_sales
+WHERE dt BETWEEN '2026-01-01' AND '2026-03-31'
+GROUP BY region;
+```
+
+**What Databend reads from Hive:**
+
+- Table and partition metadata from the Hive Metastore via the Thrift protocol
+- Data files in Parquet or ORC format
+- Partition pruning based on Hive partition definitions
+
+## Parquet and ORC files
+
+Databend can query Parquet and ORC files directly — either individual files or entire directories — without registering a catalog or table. This is useful for ad-hoc analysis of files already on object storage.
+
+<Tabs>
+  <Tab title="Parquet">
+    ```sql
+    -- Query a single Parquet file
+    SELECT * FROM PARQUET_SCAN('s3://my-bucket/exports/2026-04-01.parquet')
+    LIMIT 10;
+
+    -- Query a directory of Parquet files
+    SELECT count(*), avg(price)
+    FROM PARQUET_SCAN('s3://my-bucket/exports/');
+
+    -- Infer schema from the file
+    SELECT * FROM infer_schema(
+        location => 's3://my-bucket/exports/2026-04-01.parquet',
+        file_format => 'parquet'
+    );
+    ```
+  </Tab>
+  <Tab title="ORC">
+    ```sql
+    -- Query an ORC file
+    SELECT * FROM ORC_SCAN('s3://my-bucket/warehouse/part-00000.orc')
+    LIMIT 10;
+
+    -- Query a directory of ORC files
+    SELECT region, count(*)
+    FROM ORC_SCAN('s3://my-bucket/warehouse/')
+    GROUP BY region;
+    ```
+  </Tab>
+</Tabs>
+
+**Stage-based access:**
+
+You can also query files through a named external stage:
+
+```sql
+CREATE STAGE my_s3_stage
+URL = 's3://my-bucket/exports/'
+CONNECTION = (
+    ACCESS_KEY_ID = '<key>'
+    SECRET_ACCESS_KEY = '<secret>'
+);
+
+-- Query all Parquet files in the stage
+SELECT * FROM @my_s3_stage (file_format => 'parquet');
+```
+
+## Choosing between external formats and Fuse
+
+| | External formats | Fuse (native) |
+|---|---|---|
+| **Reads** | Yes | Yes |
+| **Writes** | No | Yes |
+| **Transactions** | No | Yes (ACID) |
+| **Time travel** | Limited (Iceberg snapshots) | Full MVCC |
+| **Bloom/range indexes** | No | Yes |
+| **Auto-compaction** | No | Yes |
+| **Best for** | Querying existing data lakes in place | Managed analytics workloads |
+
+<Tip>
+A common pattern is to use external format support to query data in place for exploration, then use `INSERT INTO ... SELECT` to load the data you need into a Fuse table for repeated high-performance analytics.
+</Tip>

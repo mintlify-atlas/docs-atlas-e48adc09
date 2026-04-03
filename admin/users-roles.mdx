@@ -1,0 +1,152 @@
+---
+title: "Users & Roles"
+description: "Manage users, roles, and access control in Databend"
+---
+
+Databend uses role-based access control (RBAC). Users are assigned roles, and roles are granted privileges on objects (databases, tables, stages, UDFs).
+
+## Managing users
+
+### Create a user
+
+```sql
+-- Password authentication
+CREATE USER alice IDENTIFIED BY 'strong-password';
+
+-- No password (for internal/service accounts)
+CREATE USER service_account IDENTIFIED WITH no_password;
+```
+
+### Alter a user
+
+```sql
+-- Change password
+ALTER USER alice IDENTIFIED BY 'new-password';
+
+-- Set default role
+ALTER USER alice DEFAULT ROLE analyst;
+```
+
+### View and drop users
+
+```sql
+-- List all users
+SHOW USERS;
+
+-- Describe a user's grants
+SHOW GRANTS FOR alice;
+
+-- Drop a user
+DROP USER alice;
+```
+
+## Managing roles
+
+Databend has two built-in roles:
+
+| Role | Description |
+|------|-------------|
+| `account_admin` | Full access to everything — equivalent to a superuser |
+| `public` | Default role granted to all users; no privileges by default |
+
+### Create a custom role
+
+```sql
+CREATE ROLE analyst;
+CREATE ROLE data_engineer;
+```
+
+### Grant privileges to a role
+
+```sql
+-- Grant SELECT on an entire database
+GRANT SELECT ON mydb.* TO ROLE analyst;
+
+-- Grant multiple privileges on a specific table
+GRANT SELECT, INSERT ON mydb.orders TO ROLE data_engineer;
+
+-- Grant all privileges on a database
+GRANT ALL ON mydb.* TO ROLE data_engineer;
+
+-- Grant access to a stage
+GRANT READ ON STAGE my_stage TO ROLE analyst;
+
+-- Grant execute on a UDF
+GRANT EXECUTE ON UDF my_function TO ROLE analyst;
+```
+
+### Assign roles to users
+
+```sql
+GRANT ROLE analyst TO alice;
+GRANT ROLE data_engineer TO bob;
+
+-- Grant a role to another role (role hierarchy)
+GRANT ROLE analyst TO ROLE data_engineer;
+```
+
+### View and drop roles
+
+```sql
+SHOW ROLES;
+SHOW GRANTS FOR ROLE analyst;
+DROP ROLE analyst;
+```
+
+## Privilege types
+
+| Privilege | Applies to | Description |
+|-----------|-----------|-------------|
+| `SELECT` | Table, view | Read data |
+| `INSERT` | Table | Insert rows |
+| `UPDATE` | Table | Update rows |
+| `DELETE` | Table | Delete rows |
+| `CREATE` | Database, table | Create objects |
+| `DROP` | Database, table | Drop objects |
+| `ALTER` | Table | Alter schema |
+| `SUPER` | Global | Administrative operations |
+| `READ` | Stage | List and read stage files |
+| `WRITE` | Stage | Upload and remove stage files |
+| `EXECUTE` | UDF | Call user-defined functions |
+
+## Grant objects
+
+Privileges can be granted at different scopes:
+
+```sql
+-- Global scope
+GRANT SUPER ON *.* TO ROLE admin_role;
+
+-- Database scope
+GRANT SELECT ON mydb.* TO ROLE reader;
+
+-- Table scope
+GRANT SELECT, INSERT ON mydb.orders TO ROLE writer;
+
+-- Stage scope
+GRANT READ ON STAGE @my_stage TO ROLE analyst;
+
+-- UDF scope
+GRANT EXECUTE ON UDF my_agent TO ROLE analyst;
+```
+
+## Example: Setting up a read-only analyst
+
+```sql
+-- Create user
+CREATE USER analyst_user IDENTIFIED BY 'secure-password';
+
+-- Create role
+CREATE ROLE read_only;
+
+-- Grant SELECT on production database
+GRANT SELECT ON production.* TO ROLE read_only;
+
+-- Assign role to user
+GRANT ROLE read_only TO analyst_user;
+ALTER USER analyst_user DEFAULT ROLE read_only;
+```
+
+<Tip>
+Use roles rather than granting privileges directly to users. This makes access management easier to audit and maintain as your team grows.
+</Tip>

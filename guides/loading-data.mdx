@@ -1,0 +1,247 @@
+---
+title: "Loading data"
+description: "Import data from local files, stages, and cloud storage into Databend"
+---
+
+Databend supports multiple strategies for loading data — from bulk ingestion with `COPY INTO` to streaming inserts and Python-driven file registration. Choose the method that fits your data volume, source format, and transformation requirements.
+
+## COPY INTO from a stage
+
+`COPY INTO` is the primary mechanism for bulk loading. It reads files from a named stage or a cloud storage path and loads them into a table in parallel using Databend's MPP engine.
+
+### Supported file formats
+
+| Format  | TYPE value | Notes                                  |
+| ------- | ---------- | -------------------------------------- |
+| Parquet | `PARQUET`  | Recommended for large-scale analytics  |
+| CSV     | `CSV`      | Supports custom delimiters and headers |
+| TSV     | `TSV`      | Tab-separated values                   |
+| NDJSON  | `NDJSON`   | Newline-delimited JSON                 |
+| ORC     | `ORC`      | Columnar format from the Hadoop ecosystem |
+
+### Basic COPY INTO syntax
+
+<Tabs>
+  <Tab title="Parquet">
+    ```sql
+    COPY INTO my_table
+    FROM @my_stage
+    FILE_FORMAT = (TYPE = 'PARQUET');
+    ```
+  </Tab>
+  <Tab title="CSV">
+    ```sql
+    COPY INTO my_table
+    FROM @my_stage
+    FILE_FORMAT = (
+      TYPE        = 'CSV',
+      SKIP_HEADER = 1
+    );
+    ```
+  </Tab>
+  <Tab title="NDJSON">
+    ```sql
+    COPY INTO my_table
+    FROM @my_stage
+    FILE_FORMAT = (TYPE = 'NDJSON');
+    ```
+  </Tab>
+</Tabs>
+
+### File format options
+
+| Option              | Applies to  | Description                                                 |
+| ------------------- | ----------- | ----------------------------------------------------------- |
+| `SKIP_HEADER`       | CSV, TSV    | Number of header rows to skip (typically `1`)               |
+| `FIELD_DELIMITER`   | CSV         | Character separating fields (default `,`)                   |
+| `RECORD_DELIMITER`  | CSV         | Character separating rows (default `\n`)                    |
+| `COMPRESSION`       | All         | `AUTO`, `GZIP`, `BZ2`, `ZSTD`, `NONE`                      |
+| `NULL_IF`           | CSV, TSV    | String values to interpret as `NULL` (e.g., `('', 'NULL')`) |
+
+### Loading with a pattern
+
+Use `PATTERN` to match a subset of files in a stage:
+
+```sql
+COPY INTO orders
+FROM @my_stage
+FILE_FORMAT = (TYPE = 'PARQUET')
+PATTERN = '.*orders.*\.parquet'
+ON_ERROR = 'CONTINUE';
+```
+
+<Tip>
+  `ON_ERROR = 'CONTINUE'` skips files with errors and continues loading. The default `ON_ERROR = 'ABORT'` stops at the first error, which is safer for critical pipelines.
+</Tip>
+
+### Loading from an inline S3 path
+
+You can load directly from a cloud storage URL without creating a named stage, using a named connection:
+
+```sql
+COPY INTO users
+FROM 's3://my-bucket/users/2024/'
+CONNECTION = (connection_name = 'my_s3')
+FILE_FORMAT = (
+  TYPE            = 'CSV',
+  FIELD_DELIMITER = ',',
+  SKIP_HEADER     = 1
+);
+```
+
+## INSERT INTO ... SELECT for transformations
+
+Use `INSERT INTO ... SELECT` when you need to transform data during ingestion — filtering rows, casting types, renaming columns, or applying expressions.
+
+```sql
+-- Load with type casting and column renaming
+INSERT INTO orders (order_id, customer_id, amount_usd, loaded_at)
+SELECT
+    CAST(id AS INT),
+    CAST(cust_id AS INT),
+    ROUND(amount, 2),
+    CURRENT_TIMESTAMP()
+FROM @my_stage (FILE_FORMAT => 'PARQUET');
+```
+
+```sql
+-- Filter rows during load
+INSERT INTO active_customers
+SELECT id, name, email
+FROM @staging_customers (FILE_FORMAT => 'CSV')
+WHERE status = 'active';
+```
+
+## MERGE INTO for upsert loads
+
+`MERGE INTO` loads data and resolves conflicts — updating rows that already exist and inserting rows that do not. This is the standard approach for incremental or change-data-capture (CDC) pipelines.
+
+```sql
+MERGE INTO customers AS target
+USING (
+  SELECT * FROM @my_stage (FILE_FORMAT => 'PARQUET')
+) AS source
+ON target.id = source.id
+WHEN MATCHED THEN
+  UPDATE SET
+    target.name    = source.name,
+    target.email   = source.email,
+    target.updated = CURRENT_TIMESTAMP()
+WHEN NOT MATCHED THEN
+  INSERT (id, name, email, created)
+  VALUES (source.id, source.name, source.email, CURRENT_TIMESTAMP());
+```
+
+<Note>
+  `MERGE INTO` is atomic — the entire operation either succeeds or rolls back. You can safely run it repeatedly without duplicating rows.
+</Note>
+
+## Streaming load via the HTTP API
+
+For event-driven pipelines or lightweight ingestion, Databend exposes an HTTP streaming API. Send data as a PUT request directly to the server without staging files first.
+
+```bash
+curl -X PUT "http://localhost:8000/v1/streaming_load" \
+  -H "insert_sql: INSERT INTO logs FILE_FORMAT = (type = 'NDJSON')" \
+  -H "Authorization: Basic cm9vdDo=" \
+  -F "upload=@/path/to/events.ndjson"
+```
+
+The server processes the upload inline and returns an ingestion summary. This method works well for log shipping and low-latency ingestion where staging overhead is undesirable.
+
+## Python binding: registering files as tables
+
+The Databend Python binding (`databend` package) lets you register cloud files as queryable views using `register_parquet`, `register_csv`, and `register_ndjson`. Each method calls `infer_schema()` internally, creates a view over the files, and makes the data immediately accessible via SQL.
+
+<Steps>
+  <Step title="Install the package and create a session">
+    ```bash
+    pip install databend
+    ```
+
+    ```python
+    import databend
+
+    ctx = databend.SessionContext()
+    ```
+  </Step>
+  <Step title="Create a cloud storage connection">
+    ```python
+    import os
+
+    ctx.create_s3_connection(
+        name="s3_conn",
+        access_key_id=os.getenv("AWS_ACCESS_KEY_ID"),
+        secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"),
+    )
+    ```
+  </Step>
+  <Step title="Register files as a table">
+    <Tabs>
+      <Tab title="Parquet">
+        ```python
+        ctx.register_parquet("trips", "s3://yellow-trips/", connection="s3_conn")
+
+        df = ctx.sql("SELECT COUNT(passenger_count) FROM trips")
+        df.show()
+        ```
+      </Tab>
+      <Tab title="CSV">
+        ```python
+        ctx.register_csv(
+            "events",
+            "s3://my-bucket/events/",
+            pattern="*.csv",
+            connection="s3_conn",
+        )
+
+        df = ctx.sql("SELECT * FROM events LIMIT 100")
+        df.show()
+        ```
+      </Tab>
+      <Tab title="NDJSON">
+        ```python
+        ctx.register_ndjson(
+            "logs",
+            "s3://my-bucket/logs/",
+            pattern="*.ndjson",
+            connection="s3_conn",
+        )
+
+        df = ctx.sql("SELECT * FROM logs WHERE level = 'ERROR'")
+        df.show()
+        ```
+      </Tab>
+    </Tabs>
+  </Step>
+</Steps>
+
+<Note>
+  `register_parquet`, `register_csv`, and `register_ndjson` create views, not persistent tables. The underlying files remain in cloud storage and are read at query time. For CSV and TSV files, the binding uses `infer_schema()` to detect column names automatically.
+</Note>
+
+### Registration method reference
+
+| Method            | Signature                                               | Notes                                      |
+| ----------------- | ------------------------------------------------------- | ------------------------------------------ |
+| `register_parquet`| `(name, path, pattern=None, connection=None)`           | Schema inferred from Parquet metadata      |
+| `register_csv`    | `(name, path, pattern=None, connection=None)`           | Uses `infer_schema()` for column names     |
+| `register_ndjson` | `(name, path, pattern=None, connection=None)`           | Schema inferred from JSON structure        |
+| `register_text`   | `(name, path, pattern=None, connection=None)`           | Registers tab-separated (TSV) files        |
+
+## Next steps
+
+<Columns cols={2}>
+  <Card title="Stages" icon="box" href="/guides/stages">
+    Create and manage internal and external stages for staging data before loading.
+  </Card>
+  <Card title="External tables" icon="table" href="/guides/external-tables">
+    Query files in place without importing them into Databend.
+  </Card>
+  <Card title="Cloud storage" icon="cloud" href="/guides/cloud-storage">
+    Connect Databend to S3, Azure Blob, GCS, and other object storage providers.
+  </Card>
+  <Card title="SQL analytics" icon="chart-bar" href="/guides/sql-analytics">
+    Run complex analytical queries across loaded data.
+  </Card>
+</Columns>

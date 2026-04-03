@@ -1,0 +1,166 @@
+---
+title: "Cloud Storage"
+description: "Connect to S3, Azure Blob, Google Cloud Storage, and other providers from Python"
+---
+
+The Databend Python SDK can connect to any S3-compatible object storage, Azure Blob Storage, and Google Cloud Storage. Connections store credentials and can be reused across file registrations and stages.
+
+## Amazon S3
+
+```python
+import databend
+import os
+
+ctx = databend.SessionContext()
+
+ctx.create_s3_connection(
+    name="my_s3",
+    access_key_id=os.getenv("AWS_ACCESS_KEY_ID"),
+    secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"),
+    region="us-east-1"           # optional
+)
+
+# Register and query
+ctx.register_parquet("sales", "s3://my-bucket/sales/", connection="my_s3")
+ctx.sql("SELECT COUNT(*) FROM sales").show()
+```
+
+<Tip>Store credentials in environment variables rather than hardcoding them.</Tip>
+
+## MinIO / S3-compatible storage
+
+```python
+ctx.create_s3_connection(
+    name="minio",
+    access_key_id="minioadmin",
+    secret_access_key="minioadmin",
+    endpoint_url="http://localhost:9000"
+)
+
+ctx.register_parquet("data", "s3://my-bucket/data/", connection="minio")
+```
+
+## Azure Blob Storage
+
+```python
+ctx.create_azblob_connection(
+    name="my_azure",
+    endpoint_url="https://myaccount.blob.core.windows.net",
+    account_name="myaccount",
+    account_key=os.getenv("AZURE_STORAGE_KEY")
+)
+
+ctx.register_parquet("events", "az://my-container/events/", connection="my_azure")
+```
+
+## Google Cloud Storage
+
+```python
+import base64
+
+# credential is a base64-encoded service account JSON
+with open("service-account.json", "rb") as f:
+    credential = base64.b64encode(f.read()).decode()
+
+ctx.create_gcs_connection(
+    name="my_gcs",
+    endpoint_url="https://storage.googleapis.com",
+    credential=credential
+)
+
+ctx.register_parquet("logs", "gcs://my-bucket/logs/", connection="my_gcs")
+```
+
+## Alibaba Cloud OSS
+
+```python
+ctx.sql("""
+    CREATE OR REPLACE CONNECTION my_oss
+    STORAGE_TYPE = 'OSS'
+    endpoint_url = 'https://oss-cn-hangzhou.aliyuncs.com'
+    access_key_id = 'KEY'
+    secret_access_key = 'SECRET'
+""").collect()
+```
+
+## Tencent Cloud COS
+
+```python
+ctx.sql("""
+    CREATE OR REPLACE CONNECTION my_cos
+    STORAGE_TYPE = 'COS'
+    endpoint_url = 'https://cos.ap-beijing.myqcloud.com'
+    access_key_id = 'KEY'
+    secret_access_key = 'SECRET'
+""").collect()
+```
+
+## Managing connections
+
+```python
+# List all connections
+ctx.list_connections().show()
+
+# Describe a connection
+ctx.describe_connection("my_s3").show()
+
+# Drop a connection
+ctx.drop_connection("my_s3")
+```
+
+## Using stages
+
+Stages are named storage paths that can be used for bulk loading and unloading:
+
+```python
+# Create a stage pointing to an S3 path
+ctx.create_stage("input_stage", "s3://my-bucket/input/", "my_s3")
+
+# List files in the stage
+ctx.list_stages("input_stage").show()
+
+# Use the stage in SQL
+ctx.sql("COPY INTO my_table FROM @input_stage FILE_FORMAT = (TYPE = 'PARQUET')").collect()
+
+# Clean up
+ctx.drop_stage("input_stage")
+```
+
+## Full end-to-end example
+
+```python
+import databend
+import os
+
+ctx = databend.SessionContext()
+
+# Set up connection
+ctx.create_s3_connection(
+    "s3",
+    os.getenv("AWS_ACCESS_KEY_ID"),
+    os.getenv("AWS_SECRET_ACCESS_KEY"),
+    region="us-east-1"
+)
+
+# Register multiple datasets
+ctx.register_parquet("orders", "s3://my-bucket/orders/", connection="s3")
+ctx.register_parquet("customers", "s3://my-bucket/customers/", connection="s3")
+ctx.register_csv("products", "s3://my-bucket/products.csv", connection="s3")
+
+# Analyze across datasets
+result = ctx.sql("""
+    SELECT
+        c.region,
+        p.category,
+        COUNT(*) AS order_count,
+        SUM(o.amount) AS revenue
+    FROM orders o
+    JOIN customers c ON o.customer_id = c.id
+    JOIN products p ON o.product_id = p.id
+    WHERE o.status = 'completed'
+    GROUP BY c.region, p.category
+    ORDER BY revenue DESC
+""").to_pandas()
+
+print(result)
+```

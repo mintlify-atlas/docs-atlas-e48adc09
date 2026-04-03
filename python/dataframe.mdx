@@ -1,0 +1,164 @@
+---
+title: "DataFrame"
+description: "Execute queries and export results with the Databend DataFrame class"
+---
+
+`DataFrame` represents a pending SQL query. It is returned by `SessionContext.sql()`. The query is not executed until you call one of the execution methods.
+
+## Execution methods
+
+### `collect()`
+
+Execute the query and collect all results into memory.
+
+Returns: `PyDataBlocks` (internal result object)
+
+```python
+ctx.sql("CREATE TABLE t (x INT)").collect()
+ctx.sql("INSERT INTO t VALUES (1), (2), (3)").collect()
+```
+
+### `show(num=20)`
+
+Execute the query and print results as a formatted table to stdout.
+
+<ParamField path="num" type="int" default="20">
+  Maximum number of rows to display.
+</ParamField>
+
+```python
+ctx.sql("SELECT * FROM orders LIMIT 100").show()
+
+# Show more rows
+ctx.sql("SELECT * FROM orders").show(num=50)
+```
+
+Output:
+```
++----+----------+---------+
+| id | customer | amount  |
++----+----------+---------+
+|  1 | Alice    | 150.00  |
+|  2 | Bob      |  89.99  |
++----+----------+---------+
+```
+
+## Export methods
+
+### `to_pandas()`
+
+Convert results to a pandas DataFrame.
+
+```python
+import databend
+
+ctx = databend.SessionContext()
+ctx.register_parquet("sales", "/data/sales/")
+
+df = ctx.sql("""
+    SELECT 
+        DATE_TRUNC('month', sale_date) AS month,
+        SUM(amount) AS total
+    FROM sales
+    GROUP BY month
+    ORDER BY month
+""").to_pandas()
+
+# Now use pandas
+print(df.head())
+df.plot(x='month', y='total')
+```
+
+### `to_polars()`
+
+Convert results to a Polars DataFrame.
+
+```python
+import databend
+
+ctx = databend.SessionContext()
+ctx.register_parquet("events", "/data/events/")
+
+pl_df = ctx.sql("SELECT * FROM events WHERE event_type = 'purchase'").to_polars()
+
+# Use polars for fast filtering and aggregation
+result = pl_df.filter(pl_df["amount"] > 100).group_by("user_id").agg(pl.sum("amount"))
+```
+
+### `to_arrow_table()`
+
+Convert results to a PyArrow Table.
+
+```python
+import databend
+import pyarrow.parquet as pq
+
+ctx = databend.SessionContext()
+table = ctx.sql("SELECT * FROM my_table").to_arrow_table()
+
+# Write to Parquet
+pq.write_table(table, "/output/result.parquet")
+```
+
+## Schema inspection
+
+```python
+df = ctx.sql("SELECT id, name, score FROM users")
+
+# Get the schema
+schema = df.schema()
+print(schema)
+```
+
+## Display configuration
+
+Control how `.show()` renders results:
+
+```python
+df = ctx.sql("SELECT * FROM wide_table")
+df.set_max_width(200)      # max total width in characters
+df.set_max_col_width(50)   # max width per column
+df.set_max_display_rows(100)  # max rows shown
+df.show()
+```
+
+## Full workflow example
+
+```python
+import databend
+import os
+
+ctx = databend.SessionContext()
+
+# Connect to S3
+ctx.create_s3_connection(
+    "my_s3",
+    os.getenv("AWS_ACCESS_KEY_ID"),
+    os.getenv("AWS_SECRET_ACCESS_KEY"),
+    region="us-east-1"
+)
+
+# Register data
+ctx.register_parquet("orders", "s3://my-bucket/orders/", connection="my_s3")
+ctx.register_parquet("products", "s3://my-bucket/products/", connection="my_s3")
+
+# Analyze
+top_products = ctx.sql("""
+    SELECT 
+        p.name,
+        COUNT(*) AS order_count,
+        SUM(o.quantity * p.price) AS revenue
+    FROM orders o
+    JOIN products p ON o.product_id = p.id
+    GROUP BY p.name
+    ORDER BY revenue DESC
+    LIMIT 10
+""").to_pandas()
+
+print(top_products)
+
+# Export result to Arrow and write to local Parquet
+import pyarrow.parquet as pq
+arrow_table = ctx.sql("SELECT * FROM orders WHERE status = 'completed'").to_arrow_table()
+pq.write_table(arrow_table, "/tmp/completed_orders.parquet")
+```

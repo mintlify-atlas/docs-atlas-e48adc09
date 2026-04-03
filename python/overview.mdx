@@ -1,0 +1,122 @@
+---
+title: "Python SDK Overview"
+description: "Use Databend directly from Python with the native databend package"
+---
+
+The `databend` Python package provides a native binding to the Databend query engine. It runs an embedded Databend instance in-process — no separate server required.
+
+## Installation
+
+```bash
+pip install databend
+```
+
+Verify the installation:
+
+```python
+import databend
+ctx = databend.SessionContext()
+ctx.sql("SELECT version() AS version").show()
+```
+
+## Core concepts
+
+The Python SDK has two main classes:
+
+| Class | Description |
+|-------|-------------|
+| `SessionContext` | Your connection to Databend. Creates sessions, registers files, manages connections. |
+| `DataFrame` | Represents the result of a SQL query. Execute with `.collect()`, `.show()`, `.to_pandas()`, etc. |
+
+## Quick example
+
+```python
+import databend
+
+# Create a session (data stored in .databend/ by default)
+ctx = databend.SessionContext()
+
+# Create a table and insert data
+ctx.sql("CREATE TABLE users (id INT, name STRING, score FLOAT)").collect()
+ctx.sql("INSERT INTO users VALUES (1, 'Alice', 98.5), (2, 'Bob', 87.3)").collect()
+
+# Query and display
+ctx.sql("SELECT * FROM users ORDER BY score DESC").show()
+
+# Convert to pandas for further analysis
+df = ctx.sql("SELECT name, score FROM users").to_pandas()
+print(df)
+```
+
+## Working with local files
+
+```python
+import databend
+
+ctx = databend.SessionContext()
+
+# Register a Parquet file as a table
+ctx.register_parquet("orders", "/path/to/orders/")
+
+# Register a CSV file
+ctx.register_csv("customers", "/path/to/customers.csv")
+
+# Join them with SQL
+result = ctx.sql("""
+    SELECT c.name, COUNT(*) AS order_count, SUM(o.amount) AS total
+    FROM orders o
+    JOIN customers c ON o.customer_id = c.id
+    GROUP BY c.name
+    ORDER BY total DESC
+""").to_pandas()
+```
+
+## Working with cloud storage
+
+```python
+import databend
+import os
+
+ctx = databend.SessionContext()
+
+# Connect to S3
+ctx.create_s3_connection(
+    "my_s3",
+    os.getenv("AWS_ACCESS_KEY_ID"),
+    os.getenv("AWS_SECRET_ACCESS_KEY")
+)
+
+# Register S3 files as tables
+ctx.register_parquet("trips", "s3://my-bucket/trips/", connection="my_s3")
+
+# Query
+ctx.sql("SELECT COUNT(*), AVG(duration) FROM trips").show()
+```
+
+## Data path
+
+By default, Databend stores its data in `.databend/` in the current working directory. You can customize this:
+
+```python
+ctx = databend.SessionContext(data_path="/my/custom/path")
+```
+
+The data directory contains:
+- `data/` — table data in Parquet format
+- `meta/` — embedded metadata (schema, users, etc.)
+- `logs/` — query logs
+
+<CardGroup cols={2}>
+  <Card title="SessionContext API" icon="brackets-curly" href="/python/session-context">
+    Full reference for all SessionContext methods
+  </Card>
+  <Card title="DataFrame API" icon="table" href="/python/dataframe">
+    Execute queries and export results
+  </Card>
+  <Card title="Cloud Storage" icon="cloud" href="/python/cloud-storage">
+    Connect to S3, Azure, and GCS
+  </Card>
+  <Card title="SQL Analytics" icon="chart-bar" href="/guides/sql-analytics">
+    SQL features available from Python
+  </Card>
+</CardGroup>

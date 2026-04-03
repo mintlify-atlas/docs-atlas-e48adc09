@@ -1,0 +1,337 @@
+---
+title: "Window functions"
+description: "Analytical window functions for ranking, aggregation, and time-series"
+---
+
+Window functions compute values across a set of rows related to the current row without collapsing the result set the way `GROUP BY` does. They are essential for ranking, running totals, moving averages, and session analysis.
+
+## The OVER clause
+
+Every window function uses an `OVER` clause to define the window — the set of rows the function operates on for each output row.
+
+```sql
+function_name([args]) OVER (
+    [PARTITION BY col1, col2, ...]
+    [ORDER BY col3 [ASC|DESC], ...]
+    [frame_clause]
+)
+```
+
+- `PARTITION BY` divides rows into independent groups. The function restarts for each partition.
+- `ORDER BY` determines the logical order of rows within the partition.
+- The frame clause (`ROWS BETWEEN` / `RANGE BETWEEN`) defines which rows relative to the current row are included.
+
+## Ranking functions
+
+Ranking functions assign an ordinal position to each row within its partition.
+
+| Function | Behavior |
+| -------- | -------- |
+| `ROW_NUMBER()` | Unique sequential integer, no ties. |
+| `RANK()` | Same rank for ties; gaps after tied groups. |
+| `DENSE_RANK()` | Same rank for ties; no gaps. |
+| `NTILE(n)` | Divides rows into `n` equal-sized buckets. |
+
+```sql
+SELECT
+    employee_id,
+    department,
+    salary,
+    ROW_NUMBER()  OVER (PARTITION BY department ORDER BY salary DESC) AS row_num,
+    RANK()        OVER (PARTITION BY department ORDER BY salary DESC) AS rank,
+    DENSE_RANK()  OVER (PARTITION BY department ORDER BY salary DESC) AS dense_rank,
+    NTILE(4)      OVER (PARTITION BY department ORDER BY salary DESC) AS quartile
+FROM employees;
+```
+
+### Top-N per group
+
+Use `ROW_NUMBER()` in a CTE to select the top N rows per partition without a self-join.
+
+```sql
+WITH ranked AS (
+    SELECT
+        product_id,
+        category,
+        revenue,
+        ROW_NUMBER() OVER (PARTITION BY category ORDER BY revenue DESC) AS rn
+    FROM product_sales
+    WHERE sale_date >= '2024-01-01'
+)
+SELECT product_id, category, revenue
+FROM ranked
+WHERE rn <= 3   -- top 3 products per category
+ORDER BY category, revenue DESC;
+```
+
+## LAG and LEAD
+
+`LAG()` accesses a value from a previous row; `LEAD()` accesses a value from a future row. Both accept an optional offset (default 1) and a default value for rows where the offset falls outside the partition.
+
+```sql
+SELECT
+    sale_date,
+    revenue,
+    LAG(revenue, 1, 0)  OVER (ORDER BY sale_date) AS prev_day_revenue,
+    LEAD(revenue, 1, 0) OVER (ORDER BY sale_date) AS next_day_revenue,
+    revenue - LAG(revenue) OVER (ORDER BY sale_date) AS day_over_day_change
+FROM daily_sales
+ORDER BY sale_date;
+```
+
+### Month-over-month growth
+
+```sql
+WITH monthly AS (
+    SELECT
+        DATE_TRUNC('month', sale_date) AS month,
+        SUM(revenue)                   AS revenue
+    FROM orders
+    GROUP BY 1
+)
+SELECT
+    month,
+    revenue,
+    LAG(revenue) OVER (ORDER BY month) AS prev_month,
+    ROUND(
+        100.0 * (revenue - LAG(revenue) OVER (ORDER BY month))
+              / LAG(revenue) OVER (ORDER BY month),
+        2
+    ) AS growth_pct
+FROM monthly
+ORDER BY month;
+```
+
+## FIRST_VALUE and LAST_VALUE
+
+`FIRST_VALUE()` and `LAST_VALUE()` return the first or last value in the window frame.
+
+```sql
+SELECT
+    order_id,
+    customer_id,
+    order_date,
+    amount,
+    FIRST_VALUE(order_date) OVER (
+        PARTITION BY customer_id
+        ORDER BY order_date
+    ) AS first_order_date,
+    LAST_VALUE(order_date) OVER (
+        PARTITION BY customer_id
+        ORDER BY order_date
+        ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+    ) AS latest_order_date
+FROM orders;
+```
+
+<Note>
+  By default `LAST_VALUE()` uses a frame that ends at the current row, so it returns the current row's value. Extend the frame to `UNBOUNDED FOLLOWING` to get the actual last value in the partition.
+</Note>
+
+## Aggregate window functions
+
+Standard aggregate functions (`SUM`, `AVG`, `COUNT`, `MIN`, `MAX`) become window functions when used with an `OVER` clause. They compute a value over the window without grouping.
+
+### Running total
+
+```sql
+SELECT
+    sale_date,
+    amount,
+    SUM(amount) OVER (
+        ORDER BY sale_date
+        ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+    ) AS running_total
+FROM daily_sales
+ORDER BY sale_date;
+```
+
+### Cumulative count
+
+```sql
+SELECT
+    event_date,
+    user_id,
+    COUNT(*) OVER (
+        PARTITION BY user_id
+        ORDER BY event_date
+        ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+    ) AS cumulative_events
+FROM user_events
+ORDER BY user_id, event_date;
+```
+
+### Percentage of total
+
+```sql
+SELECT
+    category,
+    revenue,
+    ROUND(
+        100.0 * revenue / SUM(revenue) OVER (),
+        2
+    ) AS pct_of_total
+FROM category_revenue
+ORDER BY revenue DESC;
+```
+
+## Moving average
+
+A moving (rolling) average smooths out short-term fluctuations in time-series data.
+
+```sql
+-- 7-day moving average of daily revenue
+SELECT
+    sale_date,
+    daily_revenue,
+    ROUND(
+        AVG(daily_revenue) OVER (
+            ORDER BY sale_date
+            ROWS BETWEEN 6 PRECEDING AND CURRENT ROW
+        ),
+        2
+    ) AS moving_avg_7d
+FROM daily_sales
+ORDER BY sale_date;
+```
+
+```sql
+-- 30-day moving average alongside the raw value
+SELECT
+    sale_date,
+    daily_revenue,
+    AVG(daily_revenue) OVER (
+        ORDER BY sale_date
+        ROWS BETWEEN 29 PRECEDING AND CURRENT ROW
+    ) AS moving_avg_30d,
+    MIN(daily_revenue) OVER (
+        ORDER BY sale_date
+        ROWS BETWEEN 29 PRECEDING AND CURRENT ROW
+    ) AS rolling_min_30d,
+    MAX(daily_revenue) OVER (
+        ORDER BY sale_date
+        ROWS BETWEEN 29 PRECEDING AND CURRENT ROW
+    ) AS rolling_max_30d
+FROM daily_sales
+ORDER BY sale_date;
+```
+
+## Frame specification
+
+The frame clause controls exactly which rows relative to the current row are included in the aggregate computation.
+
+```sql
+-- ROWS mode: physical row offsets
+ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW   -- from first row to here
+ROWS BETWEEN 2 PRECEDING AND 2 FOLLOWING            -- 5-row centered window
+ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING    -- from here to last row
+
+-- RANGE mode: logical value offsets (requires ORDER BY with numeric/date type)
+RANGE BETWEEN INTERVAL 7 DAY PRECEDING AND CURRENT ROW
+```
+
+<CodeGroup>
+
+```sql Running total (ROWS)
+SELECT
+    order_date,
+    amount,
+    SUM(amount) OVER (
+        ORDER BY order_date
+        ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+    ) AS running_total
+FROM orders;
+```
+
+```sql Centered moving average (ROWS)
+SELECT
+    metric_date,
+    value,
+    AVG(value) OVER (
+        ORDER BY metric_date
+        ROWS BETWEEN 3 PRECEDING AND 3 FOLLOWING
+    ) AS centered_avg_7d
+FROM metrics;
+```
+
+```sql Time-based window (RANGE)
+SELECT
+    event_ts,
+    count_events,
+    SUM(count_events) OVER (
+        ORDER BY event_ts
+        RANGE BETWEEN INTERVAL 1 HOUR PRECEDING AND CURRENT ROW
+    ) AS events_last_hour
+FROM hourly_events;
+```
+
+</CodeGroup>
+
+## Practical examples
+
+### Session analysis: time between events
+
+```sql
+SELECT
+    user_id,
+    event_time,
+    event_type,
+    LAG(event_time) OVER (
+        PARTITION BY user_id
+        ORDER BY event_time
+    ) AS prev_event_time,
+    DATEDIFF('second',
+        LAG(event_time) OVER (PARTITION BY user_id ORDER BY event_time),
+        event_time
+    ) AS seconds_since_last_event
+FROM user_events
+ORDER BY user_id, event_time;
+```
+
+### Percentile rank
+
+```sql
+SELECT
+    employee_id,
+    department,
+    salary,
+    PERCENT_RANK() OVER (
+        PARTITION BY department
+        ORDER BY salary
+    ) AS salary_percentile
+FROM employees
+ORDER BY department, salary_percentile DESC;
+```
+
+### Cohort revenue with partition-level aggregates
+
+```sql
+SELECT
+    cohort_month,
+    months_since_join,
+    revenue,
+    SUM(revenue) OVER (PARTITION BY cohort_month) AS cohort_total_revenue,
+    ROUND(
+        100.0 * revenue / SUM(revenue) OVER (PARTITION BY cohort_month),
+        1
+    ) AS pct_of_cohort
+FROM cohort_revenue
+ORDER BY cohort_month, months_since_join;
+```
+
+## Next steps
+
+<Columns cols={2}>
+  <Card title="SQL analytics" icon="chart-bar" href="/guides/sql-analytics">
+    CTEs, JOINs, MERGE INTO, and bulk loading with COPY INTO.
+  </Card>
+  <Card title="Semi-structured data" icon="brackets-curly" href="/guides/semi-structured">
+    Apply window functions over unnested JSON arrays.
+  </Card>
+  <Card title="Full-text search" icon="text-size" href="/guides/full-text-search">
+    Rank full-text search results with BM25 scores.
+  </Card>
+  <Card title="Vector search" icon="magnifying-glass" href="/guides/vector-search">
+    Re-rank vector similarity results with window-based scoring.
+  </Card>
+</Columns>

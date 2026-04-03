@@ -1,0 +1,117 @@
+{
+  "projectType": "data-platform",
+  "projectName": "Databend",
+  "projectDescription": "An open-source, cloud-native data warehouse built in Rust that unifies SQL analytics, vector search, full-text search, and Python sandbox UDFs for enterprise AI workloads on S3-compatible storage.",
+  "theme": "aspen",
+  "primaryColor": "#2487f1",
+  "lightColor": "#71bcfc",
+  "darkColor": "#041c5b",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "deployment"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/architecture",
+              "concepts/storage-engine",
+              "concepts/data-types",
+              "concepts/table-formats"
+            ]
+          },
+          {
+            "group": "Query & Analytics",
+            "pages": [
+              "guides/sql-analytics",
+              "guides/vector-search",
+              "guides/full-text-search",
+              "guides/window-functions",
+              "guides/semi-structured"
+            ]
+          },
+          {
+            "group": "AI & Agent Features",
+            "pages": [
+              "guides/python-udf",
+              "guides/agent-orchestration",
+              "guides/data-branching"
+            ]
+          },
+          {
+            "group": "Data Loading & Storage",
+            "pages": [
+              "guides/loading-data",
+              "guides/external-tables",
+              "guides/stages",
+              "guides/cloud-storage"
+            ]
+          },
+          {
+            "group": "Administration",
+            "pages": [
+              "admin/configuration",
+              "admin/users-roles",
+              "admin/monitoring",
+              "admin/enterprise-features"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Python SDK",
+        "groups": [
+          {
+            "group": "Python Binding",
+            "pages": [
+              "python/overview",
+              "python/session-context",
+              "python/dataframe",
+              "python/cloud-storage"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "SQL analytics with near 100% Snowflake compatibility",
+    "Vector search for AI/RAG workloads",
+    "Full-text search (BM25-based)",
+    "Python sandbox UDFs for agent logic",
+    "Data branching (git-like versioning on production data)",
+    "S3/Azure/GCS native cloud storage",
+    "Support for Apache Iceberg, Delta Lake, and Hive table formats",
+    "Auto schema evolution",
+    "Enterprise features: row access policies, data masking, storage encryption",
+    "Python binding via pip install databend"
+  ],
+  "publicApiSurface": [
+    "SessionContext() — Python binding entry point",
+    "SessionContext.sql(query) — Execute SQL, returns DataFrame",
+    "SessionContext.register_parquet(name, path, pattern, connection)",
+    "SessionContext.register_csv(name, path, pattern, connection)",
+    "SessionContext.register_ndjson(name, path, pattern, connection)",
+    "SessionContext.create_s3_connection(name, key, secret, endpoint, region)",
+    "SessionContext.create_azblob_connection(name, url, account, key)",
+    "SessionContext.create_gcs_connection(name, url, credential)",
+    "DataFrame.collect() — Execute and collect results",
+    "DataFrame.show(num) — Display results",
+    "DataFrame.to_pandas() — Convert to pandas DataFrame",
+    "DataFrame.to_polars() — Convert to polars DataFrame",
+    "DataFrame.to_arrow_table() — Convert to PyArrow Table",
+    "HTTP API v1 /v1/query — REST query endpoint",
+    "MySQL-compatible handler on port 3307",
+    "FlightSQL handler on port 8900",
+    "CREATE FUNCTION ... LANGUAGE python — Python UDF",
+    "CREATE TABLE ... 's3://...' — External S3 table"
+  ]
+}

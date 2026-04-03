@@ -1,0 +1,259 @@
+---
+title: "Vector search"
+description: "Similarity search with vector embeddings for AI and RAG workloads"
+---
+
+Databend stores vector embeddings using the dedicated `VECTOR(n)` type and queries them with SQL distance functions. You can combine vector similarity search with standard SQL filters, full-text search, and aggregations in a single query — no separate vector database required.
+
+## Storing embeddings
+
+Use `VECTOR(N)` to declare a fixed-dimension vector column, where `N` is the embedding dimension. Databend stores these as dense 32-bit float arrays optimized for distance computation.
+
+```sql
+CREATE TABLE documents (
+    id          INT,
+    content     STRING,
+    source      STRING,
+    created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP(),
+    embedding   VECTOR(1536)   -- OpenAI text-embedding-3-small
+);
+```
+
+Common embedding dimensions:
+
+| Model | Dimension |
+| ----- | --------- |
+| OpenAI `text-embedding-3-small` | 1536 |
+| OpenAI `text-embedding-3-large` | 3072 |
+| Cohere `embed-english-v3.0` | 1024 |
+| `all-MiniLM-L6-v2` (sentence-transformers) | 384 |
+
+## Inserting vectors
+
+Pass embedding values as an array literal. In practice, you generate these values from an embedding model and pass them as a parameter.
+
+```sql
+INSERT INTO documents (id, content, source, embedding) VALUES (
+    1,
+    'Databend is an open-source cloud data warehouse built in Rust.',
+    'docs',
+    [0.0123, -0.0456, 0.0789, /* ... 1533 more values ... */]
+);
+```
+
+### Batch insert from Python
+
+```python
+import databend
+import openai
+
+ctx    = databend.SessionContext()
+client = openai.OpenAI()
+
+texts = [
+    (1, "Databend supports ANSI SQL with Snowflake compatibility."),
+    (2, "Vector search enables semantic similarity matching."),
+    (3, "Full-text search uses BM25 scoring for relevance ranking."),
+]
+
+for doc_id, text in texts:
+    response  = client.embeddings.create(model="text-embedding-3-small", input=text)
+    embedding = response.data[0].embedding  # list of 1536 floats
+
+    ctx.sql(f"""
+        INSERT INTO documents (id, content, source, embedding)
+        VALUES ({doc_id}, $1, 'manual', {embedding})
+    """, params=[text]).collect()
+```
+
+## Distance functions
+
+Databend provides two distance functions for vector similarity:
+
+| Function | Formula | Use when |
+| -------- | ------- | -------- |
+| `cosine_distance(a, b)` | `1 - (a · b) / (‖a‖ ‖b‖)` | Comparing directions regardless of magnitude. Standard for normalized embeddings. |
+| `l2_distance(a, b)` | `‖a - b‖₂` | Measuring absolute distances in embedding space. |
+
+Both return a `FLOAT` where lower values indicate greater similarity.
+
+### Cosine distance search
+
+```sql
+-- Find the 10 documents most similar to a query embedding
+SELECT
+    id,
+    content,
+    source,
+    cosine_distance(embedding, [0.0123, -0.0456, 0.0789 /* ... */]::vector(1536)) AS distance
+FROM documents
+ORDER BY distance ASC
+LIMIT 10;
+```
+
+### L2 distance search
+
+```sql
+SELECT
+    id,
+    content,
+    l2_distance(embedding, [0.0123, -0.0456, 0.0789 /* ... */]::vector(1536)) AS distance
+FROM documents
+WHERE source = 'docs'
+ORDER BY distance ASC
+LIMIT 10;
+```
+
+## Vector index for ANN search
+
+For large tables, a brute-force scan of every embedding is slow. Create a `VECTOR INDEX` to enable approximate nearest neighbor (ANN) search.
+
+```sql
+-- Create a vector index with cosine distance
+CREATE VECTOR INDEX idx_embedding ON documents(embedding) distance='cosine';
+
+-- Or specify multiple distance metrics
+CREATE VECTOR INDEX idx_embedding ON documents(embedding) distance='cosine,l2';
+
+-- Fine-tune index parameters
+CREATE VECTOR INDEX idx_embedding ON documents(embedding)
+    m=16 ef_construct=100 distance='cosine';
+```
+
+Index parameters:
+| Parameter | Description |
+|-----------|-------------|
+| `distance` | Distance metric(s): `cosine`, `l2`, `l1` (comma-separated) |
+| `m` | HNSW graph connectivity (higher = better recall, more memory) |
+| `ef_construct` | Build-time candidate list size (higher = better quality, slower build) |
+
+<Note>
+  ANN search trades a small amount of recall accuracy for a large gain in query speed. For most RAG and recommendation use cases, the accuracy trade-off is negligible.
+</Note>
+
+Queries using `cosine_distance` or `l2_distance` with `ORDER BY ... LIMIT` automatically use the index when one is present — no query hint is needed.
+
+```sql
+-- This query uses the vector index automatically
+SELECT id, content, cosine_distance(embedding, [0.1, 0.2, ...]::vector(1536)) AS score
+FROM documents
+ORDER BY score ASC
+LIMIT 5;
+```
+
+## Combining vector search with SQL filters
+
+One advantage of in-database vector search is that you can apply arbitrary SQL predicates alongside the similarity ranking. The optimizer evaluates the filter and the vector search together.
+
+```sql
+-- Similarity search scoped to a specific source, within a date range
+SELECT
+    id,
+    content,
+    cosine_distance(embedding, :query_vec) AS distance
+FROM documents
+WHERE source    = 'docs'
+  AND created_at >= '2024-01-01'
+ORDER BY distance ASC
+LIMIT 20;
+```
+
+```sql
+-- Hybrid: combine a full-text match with vector re-ranking
+SELECT
+    id,
+    content,
+    cosine_distance(embedding, [0.1, 0.2, ...]::vector(1536)) AS vec_score,
+    score() AS fts_score
+FROM documents
+WHERE match(content, 'machine learning')
+ORDER BY vec_score ASC
+LIMIT 10;
+```
+
+## RAG example
+
+A retrieval-augmented generation (RAG) pipeline retrieves the most relevant document chunks from Databend and passes them as context to a language model.
+
+<Steps>
+  <Step title="Embed your documents and load them into Databend">
+    ```python
+    import databend
+    import openai
+
+    ctx    = databend.SessionContext()
+    client = openai.OpenAI()
+
+    ctx.sql("""
+        CREATE TABLE IF NOT EXISTS knowledge_base (
+            id        INT,
+            chunk     STRING,
+            source    STRING,
+            embedding VECTOR(1536)
+        )
+    """).collect()
+    ```
+  </Step>
+  <Step title="Retrieve the most relevant chunks for a user query">
+    ```python
+    def retrieve(query: str, top_k: int = 5) -> list[str]:
+        # Embed the user query
+        resp = client.embeddings.create(
+            model="text-embedding-3-small",
+            input=query
+        )
+        query_vec = resp.data[0].embedding
+
+        # Search Databend for the most similar chunks
+        df = ctx.sql(f"""
+            SELECT chunk, cosine_distance(embedding, {query_vec}) AS dist
+            FROM knowledge_base
+            ORDER BY dist ASC
+            LIMIT {top_k}
+        """).to_pandas()
+
+        return df["chunk"].tolist()
+    ```
+  </Step>
+  <Step title="Generate an answer using retrieved context">
+    ```python
+    def answer(question: str) -> str:
+        context_chunks = retrieve(question, top_k=5)
+        context        = "\n\n".join(context_chunks)
+
+        completion = client.chat.completions.create(
+            model="gpt-4o",
+            messages=[
+                {
+                    "role": "system",
+                    "content": "Answer using only the provided context."
+                },
+                {
+                    "role": "user",
+                    "content": f"Context:\n{context}\n\nQuestion: {question}"
+                }
+            ]
+        )
+        return completion.choices[0].message.content
+
+    print(answer("What storage formats does Databend support?"))
+    ```
+  </Step>
+</Steps>
+
+## Next steps
+
+<Columns cols={2}>
+  <Card title="Full-text search" icon="text-size" href="/guides/full-text-search">
+    Combine BM25 full-text search with vector similarity for hybrid retrieval.
+  </Card>
+  <Card title="SQL analytics" icon="chart-bar" href="/guides/sql-analytics">
+    Filter, aggregate, and join vector search results with standard SQL.
+  </Card>
+  <Card title="Semi-structured data" icon="brackets-curly" href="/guides/semi-structured">
+    Store and query JSON metadata alongside your vector embeddings.
+  </Card>
+  <Card title="Python SDK" icon="python" href="/python/overview">
+    Use the databend Python package to build embedding pipelines locally.
+  </Card>
+</Columns>

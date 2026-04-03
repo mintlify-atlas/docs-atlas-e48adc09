@@ -1,0 +1,280 @@
+---
+title: "Stages"
+description: "Managed storage locations for staging data before loading"
+---
+
+A stage is a named storage location that Databend uses as an intermediary for data loading and unloading. Stages abstract away the underlying cloud path and credentials, so you reference a single name in `COPY INTO`, `SELECT`, and `LIST` statements rather than repeating connection details.
+
+## Stage types
+
+<CardGroup cols={2}>
+  <Card title="Internal stages" icon="database">
+    Databend-managed storage. Files are stored inside Databend's own object storage and are not directly accessible outside the system. Suited for temporary staging before loading.
+  </Card>
+  <Card title="External stages" icon="cloud">
+    Point to a path in your own cloud storage account (S3, Azure Blob, GCS, OSS, COS). You control the bucket and the files persist after the stage is dropped.
+  </Card>
+  <Card title="User stage (@~)" icon="user">
+    A personal internal stage automatically created for each user. Reference it as `@~`. No setup required.
+  </Card>
+  <Card title="Table stage (@%table)" icon="table">
+    An internal stage associated with a specific table. Reference it as `@%table_name`. Useful for loading data into that table.
+  </Card>
+</CardGroup>
+
+## Creating an internal stage
+
+```sql
+CREATE STAGE my_internal_stage;
+```
+
+Internal stages use Databend's configured storage backend. No URL or credentials are required.
+
+## Creating an external stage
+
+External stages point to a cloud storage path via a named connection. The connection stores credentials separately so they do not appear in stage definitions.
+
+<Steps>
+  <Step title="Create a connection (if you don't have one)">
+    ```sql
+    CREATE OR REPLACE CONNECTION my_s3
+      STORAGE_TYPE    = 'S3'
+      access_key_id   = 'YOUR_KEY'
+      secret_access_key = 'YOUR_SECRET';
+    ```
+
+    See [Cloud storage](/guides/cloud-storage) for all connection types.
+  </Step>
+  <Step title="Create the external stage">
+    ```sql
+    CREATE OR REPLACE STAGE my_stage
+      URL        = 's3://my-bucket/data/'
+      CONNECTION = (connection_name = 'my_s3');
+    ```
+  </Step>
+  <Step title="Verify the stage was created">
+    ```sql
+    SHOW STAGES;
+    ```
+  </Step>
+</Steps>
+
+<Tip>
+  Use `CREATE OR REPLACE STAGE` to update a stage's URL or connection without dropping and recreating it.
+</Tip>
+
+## Listing and inspecting stages
+
+```sql
+-- List all stages in the current database
+SHOW STAGES;
+
+-- Show configuration details for a specific stage
+DESC STAGE my_stage;
+
+-- List files inside a stage
+LIST @my_stage;
+
+-- List files in a subdirectory
+LIST @my_stage/logs/;
+```
+
+`LIST` returns the file name, size, MD5 hash, and last-modified time for each file in the stage.
+
+## Removing files from a stage
+
+```sql
+-- Remove a specific file
+REMOVE @my_stage/archive/old_data.parquet;
+
+-- Remove all files matching a pattern
+REMOVE @my_stage PATTERN = '.*/2023-.*\.parquet';
+
+-- Remove all files in a subdirectory
+REMOVE @my_stage/temp/;
+```
+
+<Warning>
+  `REMOVE` permanently deletes files from the underlying storage for internal stages. For external stages, it deletes from your cloud bucket. This cannot be undone.
+</Warning>
+
+## Dropping a stage
+
+```sql
+DROP STAGE my_stage;
+```
+
+Dropping an external stage removes the stage definition from Databend but does not delete files from the underlying cloud storage bucket.
+
+## Using stages in COPY INTO
+
+Reference a stage in `COPY INTO` to load its files into a table:
+
+```sql
+-- Load all Parquet files from a stage
+COPY INTO orders
+FROM @my_stage
+FILE_FORMAT = (TYPE = 'PARQUET');
+
+-- Load with a pattern filter
+COPY INTO orders
+FROM @my_stage
+FILE_FORMAT = (TYPE = 'PARQUET')
+PATTERN = '.*orders.*\.parquet'
+ON_ERROR = 'CONTINUE';
+
+-- Load CSV with options
+COPY INTO customers
+FROM @my_stage/customers/
+FILE_FORMAT = (
+  TYPE            = 'CSV',
+  SKIP_HEADER     = 1,
+  FIELD_DELIMITER = ','
+);
+```
+
+### Unloading data to a stage
+
+Use `COPY INTO @stage` to export query results to a stage:
+
+```sql
+-- Export a table to Parquet files in a stage
+COPY INTO @my_stage/exports/
+FROM (SELECT * FROM orders WHERE status = 'completed')
+FILE_FORMAT = (TYPE = 'PARQUET');
+```
+
+## Using stages in SELECT queries
+
+Query stage files directly with `SELECT` without loading them into a table first:
+
+```sql
+-- Query all files in a stage
+SELECT * FROM @my_stage (file_format => 'parquet');
+
+-- Query a subdirectory
+SELECT * FROM @my_stage/data/ (file_format => 'parquet');
+
+-- Aggregate staged data
+SELECT COUNT(*) AS total_records
+FROM @my_stage (file_format => 'parquet');
+
+-- Filter during a stage query
+SELECT order_id, amount
+FROM @my_stage (file_format => 'parquet')
+WHERE amount > 1000;
+```
+
+## Python binding
+
+The Databend Python binding provides methods for all stage operations. These map directly to the underlying SQL statements.
+
+<CodeGroup>
+
+```python create and list stages
+import databend
+import os
+
+ctx = databend.SessionContext()
+
+# Create a connection
+ctx.create_s3_connection(
+    name="s3_conn",
+    access_key_id=os.getenv("AWS_ACCESS_KEY_ID"),
+    secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"),
+)
+
+# Create an external stage
+ctx.create_stage(
+    name="my_stage",
+    url="s3://my-bucket/data/",
+    connection_name="s3_conn",
+)
+
+# List all stages
+ctx.show_stages().show()
+
+# List files inside a stage
+ctx.list_stages("my_stage").show()
+
+# Describe stage configuration
+ctx.describe_stage("my_stage").show()
+```
+
+```python load and query data
+import databend
+
+ctx = databend.SessionContext()
+
+# Unload data to stage
+ctx.sql(
+    "COPY INTO @my_stage FROM (SELECT number FROM numbers(10)) FILE_FORMAT = (TYPE = PARQUET)"
+).collect()
+
+# List files to confirm upload
+ctx.list_stages("my_stage").show()
+
+# Query directly from stage
+ctx.sql("SELECT * FROM @my_stage (file_format => 'parquet')").show()
+
+# Count records
+ctx.sql(
+    "SELECT COUNT(*) AS total_records FROM @my_stage (file_format => 'parquet')"
+).show()
+```
+
+```python drop a stage
+import databend
+
+ctx = databend.SessionContext()
+
+# Remove the stage definition (does not delete files for external stages)
+ctx.drop_stage("my_stage")
+```
+
+</CodeGroup>
+
+### Stage method reference
+
+| Method                                      | SQL equivalent                              | Description                          |
+| ------------------------------------------- | ------------------------------------------- | ------------------------------------ |
+| `create_stage(name, url, connection_name)`  | `CREATE OR REPLACE STAGE ... URL=... CONNECTION=(...)` | Create an external stage |
+| `show_stages()`                             | `SHOW STAGES`                               | List all stages                      |
+| `list_stages(stage_name)`                   | `LIST @stage_name`                          | List files in a stage                |
+| `describe_stage(name)`                      | `DESC STAGE name`                           | Show stage configuration             |
+| `drop_stage(name)`                          | `DROP STAGE name`                           | Remove a stage definition            |
+
+## User and table stages
+
+User and table stages are built-in and require no creation step.
+
+```sql
+-- Upload to the current user's personal stage
+-- (use PUT via client tools or the HTTP API)
+
+-- Copy from user stage into a table
+COPY INTO orders FROM @~ FILE_FORMAT = (TYPE = 'PARQUET');
+
+-- Copy from a table's own stage
+COPY INTO orders FROM @%orders FILE_FORMAT = (TYPE = 'CSV' SKIP_HEADER = 1);
+
+-- List files in user stage
+LIST @~;
+
+-- List files in table stage
+LIST @%orders;
+```
+
+## Next steps
+
+<Columns cols={2}>
+  <Card title="Loading data" icon="upload" href="/guides/loading-data">
+    Use COPY INTO and Python registration to load staged files into tables.
+  </Card>
+  <Card title="External tables" icon="table" href="/guides/external-tables">
+    Query staged files directly without loading them.
+  </Card>
+  <Card title="Cloud storage" icon="cloud" href="/guides/cloud-storage">
+    Create named connections for S3, Azure Blob, GCS, and more.
+  </Card>
+</Columns>

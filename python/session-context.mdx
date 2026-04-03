@@ -1,0 +1,157 @@
+---
+title: "SessionContext"
+description: "API reference for the Databend SessionContext class"
+---
+
+`SessionContext` is the main entry point for the Databend Python SDK. It manages an embedded Databend session and exposes methods for executing SQL, registering files, and managing connections and stages.
+
+## Constructor
+
+```python
+databend.SessionContext(data_path=".databend")
+```
+
+<ParamField path="data_path" type="str" default='".databend"'>
+  Path to the directory where Databend stores its data, metadata, and logs. Created automatically if it doesn't exist.
+</ParamField>
+
+```python
+import databend
+
+# Default data path (.databend/ in current directory)
+ctx = databend.SessionContext()
+
+# Custom data path
+ctx = databend.SessionContext(data_path="/var/lib/my-app/databend")
+```
+
+## SQL execution
+
+### `sql(query)`
+
+Execute a SQL query and return a `DataFrame`.
+
+<ParamField path="query" type="str" required>
+  SQL query string to execute.
+</ParamField>
+
+Returns: `DataFrame`
+
+```python
+# DDL — use .collect() to execute
+ctx.sql("CREATE TABLE events (id INT, name STRING, ts TIMESTAMP)").collect()
+
+# DML
+ctx.sql("INSERT INTO events VALUES (1, 'login', NOW())").collect()
+
+# Query — returns a DataFrame
+df = ctx.sql("SELECT * FROM events WHERE name = 'login'")
+df.show()
+```
+
+## File registration
+
+These methods create views over external files so you can query them with SQL.
+
+### `register_parquet(name, path, pattern=None, connection=None)`
+
+Register Parquet files as a queryable table.
+
+<ParamField path="name" type="str" required>Table name to use in SQL queries.</ParamField>
+<ParamField path="path" type="str" required>Path to the Parquet file or directory. Use `s3://`, `az://`, or `gcs://` for cloud storage.</ParamField>
+<ParamField path="pattern" type="str">Regex pattern to match files (e.g., `".*\\.parquet$"`).</ParamField>
+<ParamField path="connection" type="str">Name of a previously created connection for cloud storage.</ParamField>
+
+```python
+# Local file
+ctx.register_parquet("orders", "/data/orders/")
+
+# Cloud storage
+ctx.register_parquet("orders", "s3://my-bucket/orders/", connection="my_s3")
+
+# With pattern filter
+ctx.register_parquet("orders", "s3://my-bucket/", pattern="orders_.*\\.parquet", connection="my_s3")
+```
+
+### `register_csv(name, path, pattern=None, connection=None)`
+
+Register CSV files as a queryable table. Schema is inferred automatically.
+
+```python
+ctx.register_csv("customers", "/data/customers.csv")
+ctx.register_csv("logs", "s3://my-bucket/logs/", pattern=".*\\.csv", connection="my_s3")
+```
+
+### `register_ndjson(name, path, pattern=None, connection=None)`
+
+Register newline-delimited JSON files as a queryable table.
+
+```python
+ctx.register_ndjson("events", "/data/events.ndjson")
+```
+
+### `register_text(name, path, pattern=None, connection=None)`
+
+Register tab-separated text files.
+
+```python
+ctx.register_text("data", "/data/export.tsv")
+```
+
+## Connection management
+
+Connections store cloud storage credentials and can be reused across registrations and stages.
+
+### `create_s3_connection(name, access_key_id, secret_access_key, endpoint_url=None, region=None)`
+
+```python
+# AWS S3
+ctx.create_s3_connection("aws_s3", "KEY_ID", "SECRET_KEY", region="us-east-1")
+
+# MinIO or other S3-compatible storage
+ctx.create_s3_connection("minio", "KEY_ID", "SECRET_KEY", endpoint_url="http://localhost:9000")
+```
+
+### `create_azblob_connection(name, endpoint_url, account_name, account_key)`
+
+```python
+ctx.create_azblob_connection(
+    "my_azure",
+    "https://myaccount.blob.core.windows.net",
+    "myaccount",
+    "account-key"
+)
+```
+
+### `create_gcs_connection(name, endpoint_url, credential)`
+
+```python
+ctx.create_gcs_connection("my_gcs", "https://storage.googleapis.com", "base64-credential")
+```
+
+### `list_connections()` / `describe_connection(name)` / `drop_connection(name)`
+
+```python
+ctx.list_connections().show()
+ctx.describe_connection("my_s3").show()
+ctx.drop_connection("my_s3")
+```
+
+## Stage management
+
+Stages are named storage locations for bulk data operations.
+
+### `create_stage(name, url, connection_name)`
+
+```python
+ctx.create_stage("my_stage", "s3://my-bucket/staging/", "my_s3")
+```
+
+### `show_stages()` / `list_stages(stage_name)` / `describe_stage(name)` / `drop_stage(name)`
+
+```python
+ctx.show_stages().show()
+ctx.list_stages("my_stage").show()
+ctx.describe_stage("my_stage").show()
+ctx.drop_stage("my_stage")
+```

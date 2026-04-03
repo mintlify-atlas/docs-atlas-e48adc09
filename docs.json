@@ -1,122 +1,102 @@
 {
   "$schema": "https://mintlify.com/docs.json",
-  "theme": "mint",
-  "name": "Mint Starter Kit",
+  "name": "Databend",
+  "theme": "aspen",
   "colors": {
-    "primary": "#16A34A",
-    "light": "#07C983",
-    "dark": "#15803D"
+    "primary": "#2487f1",
+    "light": "#71bcfc",
+    "dark": "#041c5b"
   },
-  "favicon": "/favicon.svg",
+  "favicon": "https://media.brand.dev/76557612-b809-4af6-a863-f5bc06324a7a.png",
+  "logo": {
+    "light": "https://media.brand.dev/524d5321-dd45-4a4a-beac-dd68bd30b9b9.svg",
+    "dark": "https://media.brand.dev/c6238e59-e3c1-4d4a-8848-90e0e37033cb.svg"
+  },
+  "navbar": {
+    "primary": {
+      "type": "github",
+      "href": "https://github.com/databendlabs/databend"
+    }
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/databendlabs/databend"
+    }
+  },
   "navigation": {
     "tabs": [
       {
-        "tab": "Guides",
+        "tab": "Documentation",
         "groups": [
           {
-            "group": "Getting started",
+            "group": "Get Started",
             "pages": [
-              "index",
+              "introduction",
               "quickstart",
-              "development"
+              "deployment"
             ]
           },
           {
-            "group": "Customization",
+            "group": "Core Concepts",
             "pages": [
-              "essentials/settings",
-              "essentials/navigation"
+              "concepts/architecture",
+              "concepts/storage-engine",
+              "concepts/data-types",
+              "concepts/table-formats"
             ]
           },
           {
-            "group": "Writing content",
+            "group": "Query & Analytics",
             "pages": [
-              "essentials/markdown",
-              "essentials/code",
-              "essentials/images",
-              "essentials/reusable-snippets"
+              "guides/sql-analytics",
+              "guides/vector-search",
+              "guides/full-text-search",
+              "guides/window-functions",
+              "guides/semi-structured"
             ]
           },
           {
-            "group": "AI tools",
+            "group": "AI & Agent Features",
             "pages": [
-              "ai-tools/cursor",
-              "ai-tools/claude-code",
-              "ai-tools/windsurf"
+              "guides/python-udf",
+              "guides/agent-orchestration",
+              "guides/data-branching"
+            ]
+          },
+          {
+            "group": "Data Loading & Storage",
+            "pages": [
+              "guides/loading-data",
+              "guides/external-tables",
+              "guides/stages",
+              "guides/cloud-storage"
+            ]
+          },
+          {
+            "group": "Administration",
+            "pages": [
+              "admin/configuration",
+              "admin/users-roles",
+              "admin/monitoring",
+              "admin/enterprise-features"
             ]
           }
         ]
       },
       {
-        "tab": "API reference",
+        "tab": "Python SDK",
         "groups": [
           {
-            "group": "API documentation",
+            "group": "Python Binding",
             "pages": [
-              "api-reference/introduction"
-            ]
-          },
-          {
-            "group": "Endpoint examples",
-            "pages": [
-              "api-reference/endpoint/get",
-              "api-reference/endpoint/create",
-              "api-reference/endpoint/delete",
-              "api-reference/endpoint/webhook"
+              "python/overview",
+              "python/session-context",
+              "python/dataframe",
+              "python/cloud-storage"
             ]
           }
         ]
       }
-    ],
-    "global": {
-      "anchors": [
-        {
-          "anchor": "Documentation",
-          "href": "https://mintlify.com/docs",
-          "icon": "book-open-cover"
-        },
-        {
-          "anchor": "Blog",
-          "href": "https://mintlify.com/blog",
-          "icon": "newspaper"
-        }
-      ]
-    }
-  },
-  "logo": {
-    "light": "/logo/light.svg",
-    "dark": "/logo/dark.svg"
-  },
-  "navbar": {
-    "links": [
-      {
-        "label": "Support",
-        "href": "mailto:hi@mintlify.com"
-      }
-    ],
-    "primary": {
-      "type": "button",
-      "label": "Dashboard",
-      "href": "https://dashboard.mintlify.com"
-    }
-  },
-  "contextual": {
-    "options": [
-     "copy",
-     "view",
-     "chatgpt",
-     "claude",
-     "perplexity",
-     "mcp",
-     "cursor",
-     "vscode"
-   ]
-  },
-  "footer": {
-    "socials": {
-      "x": "https://x.com/mintlify",
-      "github": "https://github.com/mintlify",
-      "linkedin": "https://linkedin.com/company/mintlify"
-    }
+    ]
   }
 }

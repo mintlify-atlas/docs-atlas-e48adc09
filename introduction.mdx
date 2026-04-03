@@ -1,0 +1,121 @@
+---
+title: "Introduction"
+description: "Databend is an open-source enterprise data warehouse built in Rust — designed for large-scale analytics, vector search, full-text search, and AI agent workloads on S3-native storage."
+---
+
+Databend is an open-source enterprise data warehouse built from scratch in Rust. It unifies SQL analytics, vector search, full-text search, and Python sandbox UDFs in a single engine — running natively on S3-compatible object storage with near 100% Snowflake-compatible SQL.
+
+## Key capabilities
+
+<Columns cols={2}>
+  <Card title="Analytics engine" icon="chart-bar">
+    ANSI SQL analytics with joins, aggregations, CTEs, and window functions.
+    Built on an MPP architecture for parallel query execution at scale.
+  </Card>
+  <Card title="Vector search" icon="magnifying-glass">
+    Store and query vector embeddings for similarity search and retrieval-augmented
+    generation (RAG) directly in SQL.
+  </Card>
+  <Card title="Full-text search" icon="text-size">
+    BM25-based full-text indexing over structured and semi-structured data,
+    queryable alongside your regular SQL analytics.
+  </Card>
+  <Card title="Python sandbox UDFs" icon="python">
+    Define agent logic, LLM calls, and custom transformations in Python.
+    Databend executes them in isolated sandboxes via Arrow Flight.
+  </Card>
+  <Card title="Data branching" icon="code-branch">
+    Git-like data versioning lets agents and users safely operate on
+    production snapshots without risking live data.
+  </Card>
+  <Card title="Auto schema evolution" icon="arrows-rotate">
+    Schemas evolve automatically as data changes — no manual migrations
+    required for JSON or semi-structured sources.
+  </Card>
+</Columns>
+
+## How Databend is deployed
+
+Databend supports three deployment modes depending on your workload and environment.
+
+<Columns cols={3}>
+  <Card title="Python binding" icon="python" href="/quickstart">
+    Install `databend` from PyPI and run a full warehouse embedded in your
+    Python process. Ideal for local development and data exploration.
+  </Card>
+  <Card title="Docker" icon="docker" href="/deployment">
+    Run a full standalone warehouse in a single container. Exposes the HTTP,
+    MySQL, and FlightSQL interfaces on configurable ports.
+  </Card>
+  <Card title="Databend Cloud" icon="cloud" href="/deployment">
+    Production-ready managed service. Connect in 60 seconds with no
+    infrastructure to manage.
+  </Card>
+</Columns>
+
+## Agent-ready architecture
+
+Databend is designed to serve as the data backbone for AI agent workflows. Its **Sandbox UDF** system provides a three-layer architecture:
+
+- **Control plane** — Resource scheduling, permission validation, and sandbox lifecycle management.
+- **Execution plane (Databend)** — SQL orchestration that issues requests to sandbox workers via Arrow Flight.
+- **Compute plane (sandbox workers)** — Isolated sandboxes running your agent logic, LLM calls, and tool use.
+
+```sql
+-- Define agent logic as a Python UDF
+CREATE FUNCTION my_agent(input STRING) RETURNS STRING
+LANGUAGE python HANDLER = 'run'
+AS $$
+def run(input):
+    # Your agent logic: LLM calls, tool use, reasoning...
+    return response
+$$;
+
+-- Orchestrate agents with SQL
+SELECT my_agent(question) FROM tasks;
+```
+
+Transactions provide reliability, and data branching lets agents operate safely on production snapshots without modifying live data.
+
+## Use cases
+
+<Columns cols={3}>
+  <Card title="AI agents" icon="robot" href="/guides/agent-orchestration">
+    Combine Sandbox UDFs, SQL orchestration, and data branching to build
+    agents that reason over your enterprise data.
+  </Card>
+  <Card title="Analytics & BI" icon="chart-line" href="/guides/sql-analytics">
+    Run large-scale SQL analytics across petabytes of data stored on S3,
+    Azure Blob, or GCS. Compatible with Snowflake SQL dialect.
+  </Card>
+  <Card title="Search & RAG" icon="database" href="/guides/vector-search">
+    Combine vector similarity search with full-text BM25 search to build
+    hybrid retrieval pipelines for RAG applications.
+  </Card>
+</Columns>
+
+## Licensing
+
+Databend is dual-licensed:
+
+- **Apache 2.0** — Core open-source engine, available to everyone.
+- **Elastic 2.0** — Enterprise features including advanced security, audit logging, and commercial support.
+
+See the [enterprise features guide](/admin/enterprise-features) for details on which features fall under each license.
+
+## Next steps
+
+<Columns cols={2}>
+  <Card title="Quick start" icon="rocket" href="/quickstart">
+    Get Databend running in minutes with the Python binding or Docker.
+  </Card>
+  <Card title="Deployment options" icon="server" href="/deployment">
+    Compare Docker, Python binding, and Databend Cloud deployments.
+  </Card>
+  <Card title="Architecture" icon="diagram-project" href="/concepts/architecture">
+    Understand the query engine, storage layer, and metadata service.
+  </Card>
+  <Card title="Python SDK" icon="python" href="/python/overview">
+    Full API reference for the `databend` Python package.
+  </Card>
+</Columns>

@@ -1,0 +1,147 @@
+---
+title: "Monitoring"
+description: "Monitor Databend query performance, active sessions, and system health"
+---
+
+Databend exposes monitoring data through system tables, an admin HTTP API, and a Prometheus-compatible metrics endpoint.
+
+## System tables
+
+Query system tables directly with SQL to inspect query history, active processes, and configuration.
+
+### Query history
+
+```sql
+-- View recent query history
+SELECT query_id, query_text, query_duration_ms, query_start_time, exception_text
+FROM system.query_log
+ORDER BY query_start_time DESC
+LIMIT 20;
+
+-- Find slow queries (over 5 seconds)
+SELECT query_text, query_duration_ms, query_start_time
+FROM system.query_log
+WHERE query_duration_ms > 5000
+ORDER BY query_duration_ms DESC
+LIMIT 20;
+
+-- Queries by a specific user
+SELECT query_text, query_duration_ms
+FROM system.query_log
+WHERE user_name = 'alice'
+ORDER BY query_start_time DESC;
+```
+
+### Active sessions
+
+```sql
+-- List currently running queries and sessions
+SELECT * FROM system.processes;
+
+-- Kill a specific query
+KILL QUERY 'query-id-here';
+```
+
+### Configuration and cluster
+
+```sql
+-- View current cluster nodes
+SELECT * FROM system.clusters;
+
+-- View current session settings
+SHOW SETTINGS;
+
+-- View all available settings
+SELECT name, value, default, description FROM system.settings;
+```
+
+### Other useful system tables
+
+| Table | Description |
+|-------|-------------|
+| `system.tables` | All tables in all databases |
+| `system.columns` | Column metadata for all tables |
+| `system.databases` | All databases |
+| `system.functions` | Built-in and user-defined functions |
+| `system.stages` | All stages |
+| `system.users` | All users |
+| `system.roles` | All roles |
+| `system.metrics` | Current metric values (snapshot) |
+| `system.contributors` | Project contributors |
+
+## Admin HTTP API
+
+The admin API runs on port 8080 by default.
+
+<Note>
+The admin API is for internal monitoring and management. It should not be exposed publicly.
+</Note>
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/v1/health` | GET | Health check — returns `{"status":"pass"}` when healthy |
+| `/v1/config` | GET | Returns the current running configuration |
+| `/v1/logs` | GET | Recent log entries |
+| `/v1/cluster/list` | GET | List cluster nodes |
+
+Example health check:
+
+```bash
+curl http://localhost:8080/v1/health
+```
+
+## Prometheus metrics
+
+Databend exposes Prometheus-compatible metrics on port 7070:
+
+```bash
+curl http://localhost:7070/metrics
+```
+
+Key metrics include:
+
+| Metric | Description |
+|--------|-------------|
+| `databend_query_duration_seconds` | Query execution duration histogram |
+| `databend_session_count` | Active session count |
+| `databend_storage_read_bytes` | Bytes read from storage |
+| `databend_storage_write_bytes` | Bytes written to storage |
+| `databend_cache_hit_total` | Cache hit count |
+| `databend_cache_miss_total` | Cache miss count |
+
+### Grafana integration
+
+Point your Grafana data source at `http://<host>:7070/metrics` using the Prometheus data source type. Standard Prometheus dashboards work out of the box.
+
+## Query log analysis patterns
+
+```sql
+-- Query volume by hour
+SELECT
+    DATE_TRUNC('hour', query_start_time) AS hour,
+    COUNT(*) AS query_count,
+    AVG(query_duration_ms) AS avg_duration_ms
+FROM system.query_log
+GROUP BY hour
+ORDER BY hour DESC
+LIMIT 24;
+
+-- Error rate
+SELECT
+    DATE_TRUNC('minute', query_start_time) AS minute,
+    COUNT(*) AS total,
+    SUM(CASE WHEN exception_text != '' THEN 1 ELSE 0 END) AS errors
+FROM system.query_log
+GROUP BY minute
+ORDER BY minute DESC;
+
+-- Top tables by query count
+SELECT
+    tables_used,
+    COUNT(*) AS query_count
+FROM system.query_log
+WHERE tables_used != ''
+GROUP BY tables_used
+ORDER BY query_count DESC
+LIMIT 10;
+```

@@ -1,0 +1,260 @@
+---
+title: "External tables"
+description: "Query files in place without importing — Parquet, CSV, NDJSON, ORC"
+---
+
+Databend can query files stored in cloud object storage or stages directly, without importing them into a managed table first. This is useful for ad-hoc exploration, schema discovery, and building views over external data that changes frequently.
+
+## Querying files directly
+
+Use a quoted path in the `FROM` clause to query a file or directory as if it were a table. Pass the file format and connection name as inline options.
+
+```sql
+-- Query a single Parquet file
+SELECT * FROM 's3://my-bucket/data/sales.parquet'
+  (file_format => 'parquet', connection_name => 'my_s3');
+
+-- Query all Parquet files in a directory
+SELECT COUNT(*), SUM(amount)
+FROM 's3://my-bucket/data/'
+  (file_format => 'parquet', connection_name => 'my_s3');
+```
+
+<Tabs>
+  <Tab title="Parquet">
+    ```sql
+    SELECT order_id, customer_id, amount
+    FROM 's3://my-bucket/orders/'
+      (
+        file_format     => 'parquet',
+        connection_name => 'my_s3',
+        pattern         => '.*\.parquet'
+      )
+    WHERE amount > 100
+    ORDER BY amount DESC
+    LIMIT 50;
+    ```
+  </Tab>
+  <Tab title="CSV">
+    ```sql
+    SELECT *
+    FROM 's3://my-bucket/exports/'
+      (
+        file_format     => 'csv',
+        connection_name => 'my_s3',
+        pattern         => '.*\.csv'
+      )
+    LIMIT 100;
+    ```
+  </Tab>
+  <Tab title="NDJSON">
+    ```sql
+    SELECT $1:event_type, $1:user_id, $1:timestamp
+    FROM 's3://my-bucket/events/'
+      (
+        file_format     => 'ndjson',
+        connection_name => 'my_s3'
+      );
+    ```
+  </Tab>
+  <Tab title="ORC">
+    ```sql
+    SELECT *
+    FROM 's3://my-bucket/warehouse/'
+      (
+        file_format     => 'orc',
+        connection_name => 'my_s3'
+      );
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+  Databend reads the files on every query execution. There is no caching layer for external file queries. For repeated access to the same data, consider loading into a managed table or creating a stage-backed view.
+</Note>
+
+## Supported formats
+
+| Format  | `file_format` value | Notes                                       |
+| ------- | ------------------- | ------------------------------------------- |
+| Parquet | `parquet`           | Preferred format; schema embedded in file   |
+| CSV     | `csv`               | Flat text; use `infer_schema()` for columns |
+| TSV     | `tsv`               | Tab-separated; similar to CSV               |
+| NDJSON  | `ndjson`            | JSON objects one per line                   |
+| ORC     | `orc`               | Columnar format from the Hadoop ecosystem   |
+
+## Pattern matching
+
+Use the `pattern` option to match a subset of files in a directory. The value is a regular expression applied to the full file path.
+
+```sql
+-- Match only files ending in .parquet
+SELECT *
+FROM 's3://my-bucket/data/'
+  (
+    file_format     => 'parquet',
+    connection_name => 'my_s3',
+    pattern         => '.*\.parquet'
+  );
+
+-- Match files from a specific date prefix
+SELECT *
+FROM 's3://my-bucket/logs/'
+  (
+    file_format     => 'ndjson',
+    connection_name => 'my_s3',
+    pattern         => '.*/2024-01-.*\.ndjson'
+  );
+```
+
+## Automatic schema detection with infer_schema()
+
+`infer_schema()` reads a file or directory and returns its column names and types. Use it to inspect an unknown file before writing a query or creating a view.
+
+```sql
+-- Inspect schema of Parquet files in a stage
+SELECT *
+FROM infer_schema(
+  location    => '@my_stage/data/',
+  file_format => 'PARQUET'
+);
+
+-- Inspect schema of S3 files via connection
+SELECT *
+FROM infer_schema(
+  location        => 's3://my-bucket/data/',
+  file_format     => 'PARQUET',
+  connection_name => 'my_s3'
+);
+```
+
+The result includes `column_name`, `type`, `nullable`, and `order` columns. Use the output to draft a `CREATE TABLE` statement with the correct schema.
+
+```sql
+-- Use infer_schema output to build a CREATE TABLE statement
+CREATE TABLE orders AS
+SELECT *
+FROM 's3://my-bucket/orders/'
+  (file_format => 'parquet', connection_name => 'my_s3')
+LIMIT 0;
+```
+
+<Tip>
+  `infer_schema()` samples the first file it finds in a directory. For Parquet files, it reads the file's embedded metadata without scanning row data, so it is fast even for large files.
+</Tip>
+
+## Creating views over external files
+
+Instead of querying a path inline every time, create a view that encapsulates the location, format, and connection. This is how `register_parquet` and related Python binding methods work internally.
+
+```sql
+-- Create a view over an S3 directory
+CREATE VIEW sales_data AS
+SELECT *
+FROM 's3://my-bucket/sales/'
+  (file_format => 'parquet', connection_name => 'my_s3');
+
+-- Query the view like a regular table
+SELECT region, SUM(amount) AS total
+FROM sales_data
+WHERE year = 2024
+GROUP BY region
+ORDER BY total DESC;
+```
+
+```sql
+-- Create a view with a pattern filter
+CREATE VIEW recent_logs AS
+SELECT *
+FROM 's3://my-bucket/logs/'
+  (
+    file_format     => 'ndjson',
+    connection_name => 'my_s3',
+    pattern         => '.*/2024-.*\.ndjson'
+  );
+```
+
+<Note>
+  Views over external files are not materialized. Every query against the view reads from object storage. The view definition stores the path and options, not the data.
+</Note>
+
+## Querying files from a stage
+
+Use stage references (`@stage_name`) as an alternative to inline S3 paths. Stages encapsulate the connection and URL, so queries are shorter and portable.
+
+```sql
+-- Query all Parquet files in a stage
+SELECT * FROM @my_stage (file_format => 'parquet');
+
+-- Query a specific subdirectory in a stage
+SELECT * FROM @my_stage/data/ (file_format => 'parquet');
+
+-- Aggregate across staged files
+SELECT COUNT(*) AS total_records
+FROM @my_stage (file_format => 'parquet');
+```
+
+```sql
+-- Use a stage in a view definition
+CREATE VIEW staged_events AS
+SELECT *
+FROM @events_stage (file_format => 'ndjson');
+```
+
+### Python binding equivalent
+
+The Python binding's `register_parquet`, `register_csv`, and `register_ndjson` methods generate `CREATE VIEW ... AS SELECT * FROM '...' (...)` statements automatically:
+
+```python
+import databend
+import os
+
+ctx = databend.SessionContext()
+
+ctx.create_s3_connection(
+    name="s3_conn",
+    access_key_id=os.getenv("AWS_ACCESS_KEY_ID"),
+    secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"),
+)
+
+# Equivalent to:
+# CREATE VIEW trips AS SELECT * FROM 's3://yellow-trips/' (file_format => 'parquet', connection => 's3_conn')
+ctx.register_parquet("trips", "s3://yellow-trips/", connection="s3_conn")
+
+df = ctx.sql("SELECT COUNT(passenger_count) FROM trips")
+df.show()
+```
+
+## Joining external files with managed tables
+
+You can join a direct file query or external view against any managed Databend table in a single query:
+
+```sql
+-- Join an external Parquet file with a managed lookup table
+SELECT
+    s.order_id,
+    s.amount,
+    p.name  AS product_name,
+    p.category
+FROM 's3://my-bucket/sales/' (file_format => 'parquet', connection_name => 'my_s3') AS s
+JOIN products AS p ON s.product_id = p.id
+WHERE s.amount > 500
+ORDER BY s.amount DESC;
+```
+
+## Next steps
+
+<Columns cols={2}>
+  <Card title="Stages" icon="box" href="/guides/stages">
+    Create named stage locations to simplify external file references.
+  </Card>
+  <Card title="Loading data" icon="upload" href="/guides/loading-data">
+    Import files into managed tables with COPY INTO and Python registration.
+  </Card>
+  <Card title="Cloud storage" icon="cloud" href="/guides/cloud-storage">
+    Set up named connections to S3, Azure Blob, GCS, and more.
+  </Card>
+  <Card title="Semi-structured data" icon="brackets-curly" href="/guides/semi-structured">
+    Query JSON and nested data in VARIANT columns.
+  </Card>
+</Columns>

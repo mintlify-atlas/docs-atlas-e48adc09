@@ -1,0 +1,176 @@
+---
+title: "Storage Engine"
+description: "Fuse is Databend's native table engine — a columnar, snapshot-based storage engine with MVCC, bloom filters, and automatic compaction."
+keywords: ["fuse", "storage engine", "MVCC", "snapshots", "bloom filter", "columnar", "parquet"]
+---
+
+Fuse is Databend's native table engine. It stores data in a columnar, Parquet-compatible format on object storage (S3, Azure Blob, or GCS) and uses a snapshot-based approach to provide MVCC isolation for concurrent reads and writes.
+
+When you create a table without specifying an engine, Databend uses Fuse by default.
+
+```sql
+-- These two statements are equivalent
+CREATE TABLE orders (id BIGINT, amount DOUBLE, created_at TIMESTAMP);
+CREATE TABLE orders (id BIGINT, amount DOUBLE, created_at TIMESTAMP) ENGINE = FUSE;
+```
+
+## Storage layout
+
+Fuse organizes table data in a three-level hierarchy stored as files in object storage:
+
+```
+table/
+├── _ss/                  # Snapshots
+│   └── <snapshot_id>.json
+├── _sg/                  # Segments
+│   └── <segment_id>.json
+└── <block_prefix>/       # Data blocks (Parquet files)
+    └── <block_id>.parquet
+```
+
+### Snapshots
+
+A snapshot is a consistent, immutable view of the entire table at a point in time. Every write operation (INSERT, UPDATE, DELETE, COPY) atomically creates a new snapshot. The new snapshot references the same segment files as the previous one, plus any new or modified segments.
+
+Snapshots form an immutable chain. Reading from a snapshot always returns a consistent result, regardless of concurrent writes.
+
+### Segments
+
+A segment is an intermediate index file that groups a set of data blocks together. It records metadata about the blocks it covers: their storage locations, row counts, and per-column statistics (min, max, null count, distinct count). Segments enable the query engine to skip large portions of data before reading any block files.
+
+### Blocks
+
+A block is a Parquet file stored on object storage. It contains a batch of rows organized by column. The default target is 1,000,000 rows per block, though this is tunable. Storing data by column means queries that touch only a subset of columns read far less data from object storage.
+
+## MVCC and time travel
+
+Because every write creates a new snapshot and the old snapshots remain on disk (until vacuumed), Fuse provides multi-version concurrency control (MVCC) without locking:
+
+- Reads and writes do not block each other.
+- You can query historical data using the `AT` clause.
+- Data branching lets you create a named snapshot to experiment on without affecting the live table.
+
+```sql
+-- Query table as it existed yesterday
+SELECT * FROM orders AT (TIMESTAMP => '2026-04-02 00:00:00'::TIMESTAMP);
+
+-- Query by snapshot ID
+SELECT * FROM orders AT (SNAPSHOT => '6a8b3c2d...');
+```
+
+## Indexing and pruning
+
+Fuse applies multiple layers of pruning to avoid reading data that cannot satisfy a query's filter predicates.
+
+### Min/max (range) index
+
+Every segment and every block records the minimum and maximum value for each column. Before reading any data, the query engine evaluates the filter predicate against these ranges. Segments or blocks whose range cannot overlap with the filter are skipped entirely.
+
+```sql
+-- The engine reads only segments/blocks where amount >= 1000
+SELECT * FROM orders WHERE amount > 1000;
+```
+
+### Bloom filter index
+
+Fuse builds bloom filters for supported column types. Bloom filters allow the engine to definitively prove that a value does not exist in a given block, skipping that block without reading it from object storage.
+
+```sql
+-- Bloom filter on order_id lets the engine skip most blocks
+SELECT * FROM orders WHERE order_id = 'ORD-98765';
+```
+
+### Inverted index
+
+Fuse supports inverted indexes for full-text search workloads. These are stored alongside the data blocks and enable BM25-ranked full-text queries.
+
+### Spatial index
+
+Fuse also supports spatial indexes for geographic data types (`GEOMETRY`, `GEOGRAPHY`), enabling efficient spatial filtering.
+
+### Pruning pipeline
+
+Pruning runs before any data is read from object storage. The pruning pipeline is implemented in `src/query/storages/fuse/src/pruning/` and applies each index type in order, passing only the surviving block locations to the read operators.
+
+## Column statistics
+
+For every block, Fuse computes and stores per-column statistics:
+
+| Statistic | Description |
+|---|---|
+| `min` | Minimum value in the column |
+| `max` | Maximum value in the column |
+| `null_count` | Number of null values |
+| `distinct_of_values` | Approximate distinct count (HyperLogLog) |
+
+These statistics are used by the planner for cardinality estimation and by the pruning pipeline for range filtering. They are accessible via the `FUSE_STATISTIC` table function.
+
+## Compaction
+
+Small blocks and segments accumulate over time as rows are inserted in small batches. Fuse supports automatic and manual compaction to merge small blocks into larger ones and reduce the number of segment files.
+
+```sql
+-- Manually trigger compaction
+OPTIMIZE TABLE orders COMPACT;
+
+-- Compact only segments, not blocks
+OPTIMIZE TABLE orders COMPACT SEGMENT;
+```
+
+Databend also runs background auto-compaction after write operations that produce many small blocks.
+
+## Table functions
+
+Fuse exposes its internal metadata through a set of table functions. These functions return the raw snapshot, segment, and block metadata as query results:
+
+| Function | Source file | Description |
+|---|---|---|
+| `FUSE_SNAPSHOT(<db>, <table>)` | `fuse_snapshot.rs` | Lists all snapshots with IDs, timestamps, and segment counts |
+| `FUSE_SEGMENT(<db>, <table>, <snapshot_id>)` | `fuse_segment.rs` | Lists segments referenced by a snapshot |
+| `FUSE_BLOCK(<db>, <table>, <snapshot_id>)` | `fuse_block.rs` | Lists all blocks with row counts, sizes, and locations |
+| `FUSE_STATISTIC(<db>, <table>)` | `fuse_statistic.rs` | Shows per-column statistics for the current snapshot |
+| `FUSE_COLUMN(<db>, <table>, <snapshot_id>)` | `fuse_column.rs` | Lists column-level metadata for blocks |
+| `FUSE_ENCODING(<db>, <table>)` | `fuse_encoding.rs` | Shows the physical encoding for each column |
+| `CLUSTERING_INFORMATION(<db>, <table>)` | `clustering_information.rs` | Reports clustering quality and block overlap |
+
+These functions are defined in `src/query/storages/fuse/src/table_functions/`.
+
+```sql
+-- Inspect snapshots
+SELECT snapshot_id, timestamp, segment_count, row_count
+FROM FUSE_SNAPSHOT('default', 'orders');
+
+-- Inspect blocks in the latest snapshot
+SELECT block_location, row_count, block_size
+FROM FUSE_BLOCK('default', 'orders', '<snapshot_id>');
+```
+
+## Clustering keys
+
+By default, Fuse writes blocks in insertion order. You can define a **clustering key** to control how data is physically sorted within blocks. A good clustering key dramatically reduces the number of blocks the engine must read for queries that filter on that key.
+
+```sql
+CREATE TABLE orders (
+    id       BIGINT,
+    region   STRING,
+    amount   DOUBLE,
+    created_at TIMESTAMP
+) CLUSTER BY (region, to_date(created_at));
+```
+
+<Tip>
+Choose clustering keys that match the most common filter patterns in your queries — typically high-cardinality columns that appear in `WHERE` clauses or `JOIN` conditions.
+</Tip>
+
+## Vacuum and garbage collection
+
+Old snapshots and their associated orphaned blocks accumulate until you run `VACUUM`. Vacuum removes snapshots older than a configurable retention period and deletes any block files no longer referenced by a live snapshot.
+
+```sql
+-- Remove snapshots older than 24 hours and their orphaned data
+VACUUM TABLE orders RETAIN 24 HOURS;
+```
+
+<Warning>
+Once vacuumed, historical snapshots are permanently deleted and time-travel queries to those points in time will fail.
+</Warning>
